@@ -6,8 +6,8 @@
 
 ```text
 ReviewCoordinationResult: <Packaged|PartiallyReviewed|Findings|NoEvidenceIssue|Blocked>
-审查证据: <InMemory / docs/review-fix/...-review-task.md / 未建立 + 原因>
-修复交接: <docs/review-fix/...-fix-handoff.md / NotApplicable>
+审查证据: <InMemory / 实际任务包路径 / 未建立 + 原因>
+修复交接: <实际移交路径 / NotApplicable>
 Reviewers: <角色=完成/失败；外部分发时写 awaiting external results>
 Findings: <CR n / IM n / MI n / RJ n / BK n；尚未审查写 pending>
 Verification: <命令与结果；仅在外部依赖或失败归因有信息增益时附 TestDependencyClass>

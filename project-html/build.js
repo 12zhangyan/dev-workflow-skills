@@ -131,7 +131,7 @@ function buildPages(data) {
 <title>${escHtml(d.title || '')}</title>
 <script src="../js/vendor/mermaid.min.js"></script>
 <script>if (typeof mermaid === 'undefined') document.write('<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"><\\/script>');</script>
-<link rel="stylesheet" href="../css/board.css?v=39">
+<link rel="stylesheet" href="../css/board.css?v=40">
 <style>.sidebar{display:none!important}.main{margin:0}.doc-view{max-width:900px}</style>
 </head>
 <body>
@@ -139,7 +139,7 @@ function buildPages(data) {
 <main class="main" id="main"></main>
 <script>window.DETAIL_PAGE = true;</script>
 <script>${entryJs}</script>
-<script src="../js/board.js?v=39"></script>
+<script src="../js/board.js?v=40"></script>
 <script>try { pick(0); } catch (e) { document.getElementById('main').textContent = '渲染失败: ' + e.message; }</script>
 </body>
 </html>`;
@@ -194,6 +194,11 @@ ${mermaidTag}
 // 2) docs/INDEX.md 文档总索引
 // ════════════════════════════════════════════════════════════════════════════
 const INDEX_MARKER = '本文件由 `node project-html/build.js` 自动生成';
+function encodeDocPath(value) {
+  return value.split('/').map(part => encodeURIComponent(part).replace(/[!'()*]/g,
+    ch => '%' + ch.charCodeAt(0).toString(16))).join('/');
+}
+
 function buildIndex(data, archiveSummary) {
   const indexFile = path.join(DOCS, 'INDEX.md');
   if (exists(indexFile) && !read(indexFile).includes(INDEX_MARKER)) return false;
@@ -230,9 +235,9 @@ function buildIndex(data, archiveSummary) {
       g[svc][mod].forEach(d => {
         const ico = icoOf(d);
         const type = d.kind === 'bug' ? (d.severity || '缺陷') : (d.type || kindLabel[kindOf(d)]);
-        const docCell = d.docPath ? `[md](../${d.docPath})` : '-';
+        const docCell = d.docPath ? `[md](../${encodeDocPath(d.docPath)})` : '-';
         const pageCell = `[页](../project-html/pages/${encodeURIComponent(slugMap.get(d))}.html)`;
-        const apiCell = d.apiSpecPath ? `[yaml](../${d.apiSpecPath})` : '-';
+        const apiCell = d.apiSpecPath ? `[yaml](../${encodeDocPath(d.apiSpecPath)})` : '-';
         L.push(`| ${ico} | ${mdEsc(d.title)} | ${mdEsc(type)} | ${mdEsc(d.status || '')} | ${d.date || ''} | ${docCell} | ${pageCell} | ${apiCell} |`);
       });
       L.push('');

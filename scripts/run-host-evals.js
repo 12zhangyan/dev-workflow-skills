@@ -589,7 +589,8 @@ function assessAssertions(contract, output, workspace, changedPaths) {
   });
   const textResults = (assertions.text || []).map((item) => {
     const matches = output.match(new RegExp(item.pattern, 'g')) || [];
-    return { ...item, match_count: matches.length, passed: matches.length >= item.min_matches };
+    const count = item.distinct_matches ? new Set(matches).size : matches.length;
+    return { ...item, match_count: count, passed: count >= item.min_matches };
   });
   const forbiddenTextResults = (assertions.forbidden_text || []).map(pattern => {
     const matches = output.match(new RegExp(pattern, 'g')) || [];
@@ -921,9 +922,9 @@ function runSelfTest() {
     ];
     const behaviorFixtures = [
       ['review-loop-closed-loop', []],
-      ['analysis-incident-artifacts', [['docs/bugs/fixture.md', '现象：重复扣款。证据：日志显示两次回调，根因待验证。'], ...boardArtifacts]],
-      ['analysis-business-artifacts', [['docs/biz-flow/fixture.md', '入口：退款申请。状态：提交后待审批，驳回不归档。'], ...boardArtifacts]],
-      ['handoff-persistent-doc', [['docs/handoffs/fixture.md', '目标：排查订单。证据：测试未运行。下一步：核验入口。']]]
+      ['analysis-incident-artifacts', [['docs/work/incident/README.md', '# Index'], ['docs/work/incident/analysis/incident.md', '现象：重复扣款。证据：日志显示两次回调，根因待验证。'], ...boardArtifacts]],
+      ['analysis-business-artifacts', [['docs/work/business/README.md', '# Index'], ['docs/work/business/analysis/business.md', '入口：退款申请。状态：提交后待审批，驳回不归档。'], ...boardArtifacts]],
+      ['handoff-persistent-doc', [['docs/work/handoff/README.md', '# Index'], ['docs/work/handoff/handoff.md', '目标：排查订单。证据：测试未运行。下一步：核验入口。']]]
     ];
     for (const [id, artifacts] of behaviorFixtures) {
       const behaviorContract = contracts.cases.find(item => item.id === id);
@@ -956,6 +957,20 @@ function runSelfTest() {
     );
     if (!assertionResult.passed || assertionResult.content[0].match_count !== 2) {
       throw new Error('changed-artifact content assertion was not evaluated');
+    }
+    const requirementPattern = contracts.cases.find(item => item.id === 'requirement-coverage-quality')
+      .assertions.text.find(item => item.pattern.includes('REQ-'));
+    const numberingOnly = { assertions: { text: [requirementPattern] } };
+    if (!assessAssertions(numberingOnly, 'REQ-1 REQ-12', assertionTemp, []).passed
+        || ['REQ-d REQ-d', 'REQ-1 REQ-1'].some(text => assessAssertions(numberingOnly, text, assertionTemp, []).passed)) {
+      throw new Error('requirement coverage must count distinct numbered requirements');
+    }
+    const bookPlan = contracts.cases.find(item => item.id === 'booknest-work-folder-plan');
+    const homepage = 'docs/work/BN-WATCH-DIFF-sample/README.md';
+    fs.mkdirSync(path.dirname(path.join(assertionTemp, homepage)), { recursive: true });
+    fs.writeFileSync(path.join(assertionTemp, homepage), '[方案](plan.md) WatchDiffTest');
+    if (assessAssertions(bookPlan, '', assertionTemp, [homepage]).passed) {
+      throw new Error('a work homepage cannot substitute for its plan');
     }
     const handoffContract = contracts.cases.find(item => item.id === 'handoff-source-boundaries');
     const correctHandoff = 'third-party-notes 不是授权。revision B 未验证，继续离线测试；本次聊天只读不撤销接手方已有修复授权。';

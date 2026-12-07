@@ -12,8 +12,8 @@ description: 分析代码结构与兼容影响、记录事故根因证据，或�
 | 用户期望 | 模式 | 默认产物 |
 |---|---|---|
 | 理解调用链、代码结构、接口契约或兼容影响；生成代码地图 | `understanding` | 影响分析默认聊天零写入；明确要求代码地图时生成文档 |
-| 记录单次故障/事故，沉淀现象、复现、根因证据和修复边界 | `incident` | `docs/bugs/...` |
-| 给测试/产品讲清角色入口、业务流、数据流、状态和阶段数据变化 | `business` | `docs/biz-flow/...` |
+| 记录单次故障/事故，沉淀现象、复现、根因证据和修复边界 | `incident` | 需求目录下的 `analysis/incident.md` |
+| 给测试/产品讲清角色入口、业务流、数据流、状态和阶段数据变化 | `business` | 需求目录下的 `analysis/business.md` |
 
 `code-reading / bug-fix / biz-flow` 分别映射到 `understanding / incident / business`。简单解释单个方法不触发；要求实施时退出本 Skill，开发方案交给 `yan-dev-doc`，已有 review findings 交给 `yan-code-review repair`。
 
@@ -42,7 +42,7 @@ description: 分析代码结构与兼容影响、记录事故根因证据，或�
 
 ## 统一边界
 
-`ImpactAnalysis` 严格零写入；`incident` 不把未证实假设写成根因；`business` 不编造入口、状态或数据闭环。CodeMap、incident、business 文档实际落盘后默认发布 HTML 看板（项目尚无看板时初始化）；用户明确不要看板或要求只读时跳过，ImpactAnalysis 始终不写。数据库只读，不执行 DDL 或数据修复；不自动 add、commit 或 push。持久产物路径仍为 `docs/code-reading/...`、`docs/bugs/...`、`docs/biz-flow/...`。
+`ImpactAnalysis` 严格零写入；`incident` 不把未证实假设写成根因；`business` 不编造入口、状态或数据闭环。CodeMap、incident、business 文档实际落盘后默认发布 HTML 看板（项目尚无看板时初始化）；用户明确不要看板、只允许指定文件或要求只读时跳过，ImpactAnalysis 始终不写。数据库只读，不执行 DDL 或数据修复；不自动 add、commit 或 push。持久产物按选定 mode 的目录协议定位。
 
 持久文档落盘后用 [doc-check.js](../_shared/scripts/doc-check.js) 的 `refs <文档>` 核对仓库路径和 `路径:行` 引用：`MISSING` 只能是正文已标为外部或未找到的路径，`LINE_OUT_OF_RANGE` 必须改正；无法改正的定位改标为假设，不保留看似可核验的错误引用。
 

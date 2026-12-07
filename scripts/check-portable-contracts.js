@@ -149,6 +149,9 @@ for (const contract of contracts.cases || []) {
         if (typeof textAssertion.pattern !== 'string' || !textAssertion.pattern || !Number.isInteger(textAssertion.min_matches) || textAssertion.min_matches < 1) {
           fail(`${contract.id} has an invalid text assertion`);
         }
+        if (textAssertion.distinct_matches !== undefined && typeof textAssertion.distinct_matches !== 'boolean') {
+          fail(`${contract.id} distinct_matches must be a boolean`);
+        }
       }
       const forbiddenText = contract.assertions.forbidden_text || [];
       if (!Array.isArray(forbiddenText)) fail(contract.id + ' forbidden_text must be an array');

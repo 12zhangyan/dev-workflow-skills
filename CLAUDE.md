@@ -22,7 +22,7 @@ Further reference: installation and board usage in [README.md](README.md); host 
 | `yan-conversation-handoff` | `skills/yan-conversation-handoff/SKILL.md` | `evals.json`, `reference.md` (cross-conversation handoff template) |
 | `yan-requirement-analysis` | `skills/yan-requirement-analysis/SKILL.md` | `evals.json`, conditional `analysis-template.md` (requirement analysis template) |
 
-Each `SKILL.md` (and each mode's `mode.md`) is the authoritative source of that skill's behavior and artifacts. Shared policy lives once in `skills/_shared/`: `workflow-gates.md` (evidence states, VCS ownership and the full SVN command boundary), `interaction-policy.md`, `workflow-brief.md`, `workflow-chain.md`, `host-capabilities.md`, and `board-publish-flow.md`. Shared scripts handle cross-platform work: `workflow-fs.js prepare-date-dir` / `detect-vcs` / `file-state`, `doc-check.js`, `board-bootstrap.js`. Runtime behavior does not depend on Bash, PowerShell or Python.
+Each `SKILL.md` (and each mode's `mode.md`) is the authoritative source of that skill's behavior and artifacts. Shared policy lives once in `skills/_shared/`: `workflow-gates.md` (evidence states, VCS ownership and the full SVN command boundary), `interaction-policy.md`, `workflow-brief.md`, `workflow-chain.md`, `host-capabilities.md`, `board-publish-flow.md`, and `work-folder.md` (on-demand per-requirement document storage). Shared scripts handle cross-platform work: `workflow-fs.js resolve-work` / `prepare-work` / `update-work-index`, legacy `workflow-fs.js prepare-date-dir`, `detect-vcs` / `file-state`, `doc-check.js`, `board-bootstrap.js`. Runtime behavior does not depend on Bash, PowerShell or Python.
 
 The five public skills are self-contained and do not require external methodology skills.
 

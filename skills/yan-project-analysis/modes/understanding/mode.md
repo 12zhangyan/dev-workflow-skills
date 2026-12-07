@@ -10,7 +10,7 @@ description: 只读分析代码结构、调用链或兼容影响；明确要求�
 只解释代码实际如何工作以及契约变化会影响什么，不判断 Bug、不关闭 findings、不输出修复方案。
 
 - `ImpactAnalysis`：用户要影响、兼容性或调用方结论时使用；聊天交付，`WritePolicy: NoWorkspaceWrites`。
-- `CodeMap`：用户明确要代码地图、调用链文档或持久化阅读材料时使用；写入 `docs/code-reading/<日期>/<功能名>.md`。
+- `CodeMap`：用户明确要代码地图、调用链文档或持久化阅读材料时使用；写入 需求目录下的 `analysis/code-map.md`。
 
 意图不清时选择副作用更小的 `ImpactAnalysis`。只有是否落盘会实质改变用户目标时才读取 [交互策略](../../../_shared/interaction-policy.md) 并问一个问题。非交互/无人值守运行中不等待提问；关键入口多解且会改变结论或写入范围时输出 `Blocked` 和候选证据。
 
@@ -38,7 +38,7 @@ description: 只读分析代码结构、调用链或兼容影响；明确要求�
 
 `ImpactAnalysis` 在形成结论时才读取 [输出契约](impact-output.md)，直接回复，不生成 md、看板、单页或索引。只有确有跨任务下一动作时才读取 [Workflow Brief](../../../_shared/workflow-brief.md) 并附精简索引；否则不为填字段制造 Brief。
 
-`CodeMap` 在准备落盘时才读取 [文档模板](codemap-template.md)。以当前 mode 目录解析 [workflow-fs.js](../../../_shared/scripts/workflow-fs.js)，创建日期目录并检查 `file-state`。已授权更新时先读后改，保留任务外内容，不重复确认；默认撞名且未锁定路径时选稳定后缀并重新检查。目标不可读、状态未知，或精确路径冲突且未获修改授权时停止受影响写入；无人值守也不擅自覆盖。
+`CodeMap` 在准备落盘时才读取 [文档模板](codemap-template.md)。仅在允许落盘时读取[需求目录协议](../../../_shared/work-folder.md)。用 [workflow-fs.js](../../../_shared/scripts/workflow-fs.js) 核对 `file-state`。更新获授权的原文，保留任务外内容。无单一需求归属的通用文档沿用项目约定或 `docs/code-reading/<日期>/`。正文校验与适用发布后在获授权时同步首页。目标不可读、状态未知或精确路径冲突且未获修改授权时停止受影响写入。
 
 CodeMap 实际落盘后才读取并执行 [共享看板发布流程](../../../_shared/board-publish-flow.md)，默认以 `kind:"reading"` 发布；项目尚无看板时按流程初始化，用户明确不要看板时跳过。ImpactAnalysis 永不发布看板。只能通过 `board-add.js` 写入，禁止手工编辑 `data/changes.js`。发布失败不否定已经安全生成的代码地图。未发布时（用户明确不要看板除外）在完成说明中报告 `BoardPublishSkipped` 或 `BoardPublishBlocked` 及具体原因，不静默省略。
 

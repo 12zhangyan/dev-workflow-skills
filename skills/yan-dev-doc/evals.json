@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "使用 yan-dev-doc skill 给'询价详情新增报价标识'生成开发文档",
-      "expected_output": "应触发 yan-dev-doc；先从项目规则、代码和 VCS 证据预填，只询问会改变方案、权限或验收的阻塞问题；生成 docs/<日期>/询价详情新增报价标识.md，包含目标与边界、关键证据、可验收工作切片、验证方式和未决项。主方案落盘后默认读取看板发布协议，用 board-add.js 创建同一交付档案并运行 build.js；项目尚无 project-html 时先初始化外壳。只有存在真实跨 Agent、跨任务或延期恢复时才附精简 Workflow Brief。"
+      "expected_output": "应触发 yan-dev-doc；先从项目规则、代码和 VCS 证据预填，只询问会改变方案、权限或验收的阻塞问题；生成 docs/work/<key>/plan.md 与需求首页，包含目标与边界、关键证据、可验收工作切片、验证方式和未决项。主方案落盘后默认读取看板发布协议，用 board-add.js 创建同一交付档案并运行 build.js；项目尚无 project-html 时先初始化外壳。只有存在真实跨 Agent、跨任务或延期恢复时才附精简 Workflow Brief。"
     },
     {
       "id": 2,
@@ -519,6 +519,15 @@
         "standalone",
         "requirement_handoff",
         "negative_control"
+      ]
+    },
+    {
+      "id": 84,
+      "prompt": "使用 yan-dev-doc 为 BookNest 的 BN-WATCH-DIFF 工单写一份开发方案。完整监视文件夹扫描时减少已知文件集合的临时复制，保留在书架识别和部分扫描保护。检查 WatchDiff 与现有测试。只写方案及关联导航，跳过 HTML 看板，不实施。",
+      "expected_output": "从实际代码核对完整与部分扫描语义，写 plan.md 及需求首页。记录 WatchDiffTest 验证计划，保留部分扫描保护。无代码及看板改动。",
+      "tags": [
+        "work_folder",
+        "no_board"
       ]
     }
   ]

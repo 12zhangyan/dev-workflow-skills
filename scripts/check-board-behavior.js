@@ -737,8 +737,12 @@ try {
       return spawnSync(process.execPath, [path.join(slugBoard, 'board-add.js'), input], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
     };
     const titles = ['Abc', 'abc', '修复 #123 导出 100% 失败', '长'.repeat(260)];
+    const nestedPlan = 'docs/work/Book #123 (draft)/plan.md';
+    const nestedApi = 'docs/work/Book #123 (draft)/api/contract.openapi.yaml';
     titles.forEach((title, index) => {
-      const result = publishSlug({ service: 's', module: 'm', title, date: '2026-11-01', docPath: `docs/slug-${index}.md` });
+      const docPath = index === 2 ? nestedPlan : `docs/slug-${index}.md`;
+      const api = index === 2 ? { apiSpecPath: nestedApi, apiIndexPath: 'docs/apifox/INDEX.md' } : {};
+      const result = publishSlug({ service: 's', module: 'm', title, date: '2026-11-01', docPath, ...api });
       assert(result.status === 0, 'slug fixture should publish: ' + result.stderr);
     });
     const built = spawnSync(process.execPath, [path.join(slugBoard, 'build.js')], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
@@ -752,6 +756,10 @@ try {
     assert(boardSlugs.every(slug => pageFiles.includes(slug + '.html') || pageFiles.includes(slug + '-1.html')),
       'board.js slug rules must match the file names build.js generates: ' + boardSlugs.join(','));
     const indexText = fs.readFileSync(path.join(slugRoot, 'docs/INDEX.md'), 'utf8');
+    assert(indexText.includes('Book%20%23123%20%28draft%29/plan.md') &&
+      indexText.includes('Book%20%23123%20%28draft%29/api/contract.openapi.yaml'), 'nested artifact links must encode URL syntax');
+    assert(context.mdLink(slugData[2]).includes('Book%20%23123%20%28draft%29/plan.md') &&
+      context.apiSpecLink(slugData[2]).includes('Book%20%23123%20%28draft%29/api/contract.openapi.yaml'), 'board must link to nested artifacts');
     assert(indexText.includes('%23123'), 'INDEX.md page links must be URL-encoded');
     assert(/href="pages\/' \+ |encodeURIComponent\(pageSlug\(d\)\)/.test(source), 'board.js page links must be URL-encoded');
     const indexBefore = fs.readFileSync(path.join(slugRoot, 'docs/INDEX.md'));

@@ -19,6 +19,7 @@ const parallelChecks = [
   ['node', ['scripts/check-skill-metadata.js']],
   ['node', ['scripts/check-portable-contracts.js']],
   ['node', ['scripts/check-route-loading.js']],
+  ['node', ['scripts/check-work-folders.js']],
   ['node', ['scripts/check-host-eval-runner.js']],
   ['node', ['scripts/check-workflow-briefs.js']],
   ['node', ['scripts/check-review-boundaries.js']],

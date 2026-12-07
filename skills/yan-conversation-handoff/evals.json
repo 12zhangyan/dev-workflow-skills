@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "基于当前对话给下一个 Codex 对话写移交文档",
-      "expected_output": "应提取当前目标、已完成动作、证据、验证、未决项和可复制接手提示，默认保存到 docs/handoffs/<日期>/；不得复述整段聊天记录。",
+      "expected_output": "应提取当前目标、已完成动作、证据、验证、未决项和可复制接手提示，默认保存到 docs/work/<key>/handoff.md 并更新首页；不得复述整段聊天记录。",
       "tags": [
         "basic",
         "handoff_document"

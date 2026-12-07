@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "使用 biz-flow skill 给'询价到下单'生成业务流方案，给测试看",
-      "expected_output": "应触发 business；生成 docs/biz-flow/<日期>/<业务名>.md，覆盖与证据相关的流程、规则、数据副作用、校验与测试口径。图表按复杂度选择；文档落盘后默认以 kind:\"biz\" 发布看板，只在确有跨任务交接时生成 Brief。"
+      "expected_output": "应触发 business；生成 docs/work/<key>/analysis/business.md 并更新首页，覆盖与证据相关的流程、规则、数据副作用、校验与测试口径。图表按复杂度选择；文档落盘后默认以 kind:\"biz\" 发布看板，只在确有跨任务交接时生成 Brief。"
     },
     {
       "id": 2,

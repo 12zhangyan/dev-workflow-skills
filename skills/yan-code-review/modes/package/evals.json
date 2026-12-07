@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "使用 review-fix skill 基于 docs/2026-07-09/quote-tag.md 生成 Review 任务包",
-      "expected_output": "应进入 package；用户明确要求任务包，因此生成 docs/review-fix/<日期>/quote-tag-review-task.md，只保留审查目标、统一证据边界、必要视角、一个便携提示和 findings 格式。没有 review 结果时不生成修复交接、不编造 findings；来源方案 docPath 能匹配已有看板档案时更新同一档案的 package-task 事件，匹配不到时不写看板、不输出看板状态字段。"
+      "expected_output": "应进入 package；用户明确要求任务包，因此生成 docs/work/<key>/review/review-task.md 并更新首页，只保留审查目标、统一证据边界、必要视角、一个便携提示和 findings 格式。没有 review 结果时不生成修复交接、不编造 findings；来源方案 docPath 能匹配已有看板档案时更新同一档案的 package-task 事件，匹配不到时不写看板、不输出看板状态字段。"
     },
     {
       "id": 2,

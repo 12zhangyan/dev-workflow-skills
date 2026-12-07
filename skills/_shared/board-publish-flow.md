@@ -19,7 +19,7 @@
 
 目录与接口元数据以及一句话 `summary` 放在 `entry`；其余正文字段一律放在 `detail`。较新的写入脚本会合并两处，但旧外壳在提供 `detail` 时只读取 `detail` 的正文，留在 `entry` 的叙述会被静默丢弃；按此分工在新旧外壳上都完整。看板只显示下列字段，其他字段名会保留但不显示，不要自造：
 
-- 共用：`date` 是记录日期（与文档日期目录一致，事件发生时间写进正文）；`summary` 是一句话结论，显示在标题下方和搜索中；`status` 只用看板状态：`bug` 取 `未修复` / `修复中` / `已修复` / `已验证`，其他取 `草稿` / `进行中` / `已完成`；任何类型整体未证实时都写 `待确认`。`background` 为字符串或段落数组；`openQuestions`、`assumptions`、`blockers`、`conflicts` 为字符串数组；`apis` 为 `[{method, url, desc, request?, response?}]`。
+- 共用：`date` 是首次建档的本地记录日期（修订沿用，事件时间写入事件或正文）；`summary` 是一句话结论，显示在标题下方和搜索中；`status` 只用看板状态：`bug` 取 `未修复` / `修复中` / `已修复` / `已验证`，其他取 `草稿` / `进行中` / `已完成`；任何类型整体未证实时都写 `待确认`。`background` 为字符串或段落数组；`openQuestions`、`assumptions`、`blockers`、`conflicts` 为字符串数组；`apis` 为 `[{method, url, desc, request?, response?}]`。
 - `bug`：`severity`（短标签如 `P1`，显示为类型标签；无依据就省略，看板显示“缺陷”）、`symptom`、`reproSteps[]`、`trigger`、`expected`、`actual`、`impact`、`rootCause`、`fixPlan`、`verifySteps[]`。
 - `reading`：`entry`（入口描述，写在 `detail.entry`）、`goals[]`、`scopeIn[]`、`scopeOut[]`、`solution`、`dataFlowSummary`、`coreDesign`、`flowchart`（Mermaid）、`keyImpl[{title, desc}]`、`acceptance[]`。
 - `biz`：`roles[{name, channel, scope, desc, entry}]`、`context[{field, source, usage, note}]`、`bizFlow` / `dataFlow` / `sequence` / `stateMachine`（Mermaid）、`dataChanges[{stage, operations[{target, action, fields, check}]}]`、`bizRules[{title, desc}]`、`validations[{stage, rule, failure, check}]`、`testPoints[]`、`dataObjects[{name, phase, action, note}]`。
@@ -58,7 +58,7 @@ Review entry 只需提供稳定身份、当前结论、有人类意义的摘要�
 
 ```json
 { "requireExisting": true,
-  "entry": { "sourceDocPath": "docs/<日期>/<任务>.md", "currentGate": "review", "reviewState": "findings" },
+  "entry": { "sourceDocPath": "docs/work/<key>/plan.md", "currentGate": "review", "reviewState": "findings" },
   "detail": { "delivery": { "review": { "events": [ { "eventId": "loop:<任务>:1", "mode": "loop", "conclusion": "Findings",
     "summary": "<一句话结论>", "findings": [ { "id": "IM-1", "status": "open", "problem": "<问题与影响>" } ],
     "verification": { "status": "NotRun" }, "next": "<读者下一步>" } ] } } } }

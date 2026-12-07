@@ -43,6 +43,9 @@ function skillRoots() {
 const USAGE = [
   'usage: node workflow-fs.js <command> [args]',
   '  prepare-date-dir <base-directory>      create <base>/<today> and print it',
+  '  resolve-work <root> <input.json|->    find an existing work folder without writing',
+  '  prepare-work <root> <input.json|->    create or reuse an authorized work folder',
+  '  update-work-index <root> <input.json|->  update an authorized managed README',
   '  prepare-board-entry <board-data-dir>   create private data/.entry-*/entry.json containing {}; print path; edit existing file (not wx)',
   '  exists <path>                          print EXISTS | MISSING',
   '  file-state <path>                      print EXISTS_READABLE | MISSING | EXISTS_UNREADABLE_OR_UNKNOWN',
@@ -56,6 +59,14 @@ const [command, ...args] = process.argv.slice(2);
 
 if (command === 'help' || command === '--help' || command === '-h') {
   process.stdout.write(USAGE + '\n');
+} else if (['resolve-work', 'prepare-work', 'update-work-index'].includes(command)) {
+  try {
+    const result = require('./work-folders').run(command, args, todayLocal());
+    process.stdout.write(JSON.stringify(result) + '\n');
+    if (['conflict', 'blocked', 'ambiguous'].includes(result.status)) process.exitCode = 2;
+  } catch (error) {
+    fail(error.message);
+  }
 } else if (command === 'prepare-date-dir') {
   if (args.length !== 1 || !args[0]) fail('usage: prepare-date-dir <base-directory>');
   const relative = path.join(args[0], todayLocal());

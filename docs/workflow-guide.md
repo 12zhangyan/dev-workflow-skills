@@ -11,7 +11,7 @@
 | 目标 | 能力 | 默认副作用 |
 |---|---|---|
 | 开发前详细分析和澄清需求：拆功能点、对照现状、收敛待确认问题和验收标准 | `yan-requirement-analysis` | 生成一份需求分析 md 并随澄清轮次更新，或按用户要求只在聊天输出；不写看板 |
-| 先形成开发/改造方案，或关键决策尚未裁决 | `yan-dev-doc` | 生成一份 md；OpenAPI、看板、Brief 均按需 |
+| 先形成开发/改造方案，或关键决策尚未裁决 | `yan-dev-doc` | 方案落盘后默认发布看板，OpenAPI 与 Brief 按需 |
 | 理解调用链/兼容影响、记录事故、梳理测试业务流 | `yan-project-analysis` | 只选择与目标匹配的 understanding、incident 或 business；ImpactAnalysis 零写入 |
 | 只读审查、按 findings 修复、单 Agent 闭环或多角色独立 Review | `yan-code-review` | 按 check、repair、loop、package 的权限边界行动 |
 | 把当前对话交给另一段任务继续 | `yan-conversation-handoff` | 写精简 handoff，或按用户要求只在聊天输出 |
@@ -57,20 +57,12 @@ Review 围绕本次变化的风险取证，不机械遍历技术清单。finding
 
 ## 按需产物
 
-| 产物 | 位置 | 产生条件 |
-|---|---|---|
-| 开发方案 | `docs/YYYY-MM-DD/<task>.md` | 用户明确要方案或关键决策需先评审 |
-| 事故记录 | `docs/bugs/YYYY-MM-DD/<bug>.md` | 需要沉淀单次故障证据 |
-| 业务地图 | `docs/biz-flow/YYYY-MM-DD/<feature>.md` | 测试/产品需要业务、状态和数据闭环 |
-| 代码地图 | `docs/code-reading/YYYY-MM-DD/<feature>.md` | 用户明确要求持久化复杂实现地图 |
-| Review task / fix handoff | `docs/review-fix/YYYY-MM-DD/` | 跨环境、延期、外部分发或审计确实需要 |
-| 对话 handoff | `docs/handoffs/YYYY-MM-DD/` | 用户要求另一段对话继续 |
-| OpenAPI | `docs/apifox/YYYY-MM-DD/` | 新增接口或契约变化 |
-| HTML 看板 | `project-html/` | 用户明确要求、既有交付档案续写或下游契约要求 |
+[产物位置与续写示例](../README.md#产物位置) 汇总了各 skill 的路径。同一需求的导航、方案与验证可从需求首页进入。是否生成每份文档由当前任务决定。
+
 
 需要图表时按读者问题选择组件、流程、时序、数据或状态表达；未知关系标未展开，拟议设计与当前实现分开。具体约束见按需读取的 [图表与证据](../skills/_shared/diagram-evidence.md)，不要求每个任务画全套图。
 
-看板是面向人的独立方案或生命周期说明，不摘抄 Agent 文档。没有发布意图时不初始化、不升级、不写看板，也不运行 `build.js`。
+看板是面向人的独立方案或生命周期说明，不摘抄 Agent 文档。各入口的默认发布与例外见 [看板说明](../README.md#html-看板)。
 
 ## Workflow Brief
 

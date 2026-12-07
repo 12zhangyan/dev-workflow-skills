@@ -25,13 +25,13 @@ description: 组织共享证据边界下的独立多 reviewer 审查，或汇总
 
 主 Agent 用任务句柄关联范围与基线，区分已送达、已读/接受、已返回和已核验；宿主没有回执时写未知，不把发送成功、沉默或空回复算作完成。返回后核对实际覆盖、失败和定位证据；重试前检查原句柄，避免重复派发同一在途任务。至少两个独立 reviewer 成功返回时才称为多 reviewer 结果；部分失败保留有效结果，并披露未完成范围，不能按成功人数推导整体通过。
 
-委派不可用、需要外部回传/延期恢复/审计留档，或用户明确要任务包时，才读取 [任务包模板](review-task-template.md#review-任务包模板)。尊重用户或项目路径约定；没有约定时才用 [workflow-fs.js](../../../_shared/scripts/workflow-fs.js) 创建 `docs/review-fix/<日期>/`，写入前检查路径状态，不默认覆盖。任务包只保留目标与边界、证据索引、按风险选出的视角、便携提示和真实协作状态。若没有继续协作需求，直接报告能力与覆盖缺口。
+委派不可用、需要外部回传/延期恢复/审计留档，或用户明确要任务包时，才读取 [任务包模板](review-task-template.md#review-任务包模板)。仅在允许落盘时读取[需求目录协议](../../../_shared/work-folder.md)，用 [workflow-fs.js](../../../_shared/scripts/workflow-fs.js) 核对 `file-state`。任务包放在同一需求的 `review/review-task.md`，跨需求任务沿用项目约定或 `docs/review-fix/<日期>/`。已授权续改先读后改。任务包只保留目标与边界、证据索引、按风险选出的视角、便携提示和真实协作状态。若没有继续协作需求，直接报告能力与覆盖缺口。
 
 ## 聚合与修复交接
 
 收到当前委派或外部 review 结果后，才读取 [聚合规则](aggregation.md#汇总规则)。合并同一根因并保留来源别名；accepted finding 归一为 `CR/IM/MI`，误报/无证据/超范围为 `RJ`，待业务裁决为 `BK`。独立结果均无问题时，给出覆盖边界，不生成空 findings 或修复交接。
 
-只有用户要求修复交接、需要另一 Agent/任务继续，或当前上下文不能直接消费 findings 时，才读取 [修复交接模板](fix-handoff-template.md#修复交接模板) 并生成 `*-fix-handoff.md`。交接只包含 accepted findings、blockers、修复边界、验证要求和可执行提示；不复制完整 reviewer 原文。`BK` 未裁决时不能下发对应修复。
+只有用户要求修复交接、需要另一 Agent/任务继续，或当前上下文不能直接消费 findings 时，才读取 [修复交接模板](fix-handoff-template.md#修复交接模板) 并生成同一需求的 `review/fix-handoff.md`。仅在实际写入并获授权时按需求目录协议更新首页。交接只包含 accepted findings、blockers、修复边界、验证要求和可执行提示；不复制完整 reviewer 原文。`BK` 未裁决时不能下发对应修复。
 
 独立审查得出的 `CR/IM` 修复后，关闭证据应来自未参与该修复的 reviewer：宿主可委派时只针对原 finding、修复 diff 和相邻风险派发聚焦复核，复核按 check mode 的复审格式返回；不可委派或无可用独立视角时，可由修复者以验证证据关闭，但须标为自验证关闭，不称独立复核通过。同一 finding 的修复被复核驳回时，下一版修复优先换一个 Agent 或补齐缺失证据后再改，不让原修复者凭原有理解反复重试。
 

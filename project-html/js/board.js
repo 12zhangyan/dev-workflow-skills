@@ -4,7 +4,7 @@
 
 // 外壳版本号只提示维护更新；发布按实际兼容性决定是否同步外壳，不动 data/。
 // 改动外壳行为时 +1。
-const BOARD_VERSION = 39;
+const BOARD_VERSION = 40;
 
 const UI_ICONS = {
   "grid": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/>",
@@ -417,24 +417,29 @@ function showMoreMod(ev, s, m) {
 }
 
 // ─── 浏览索引（首页）──────────────────────────────────────────────────────────
+function encodeDocPath(value) {
+  return value.split('/').map(part => encodeURIComponent(part).replace(/[!'()*]/g,
+    ch => '%' + ch.charCodeAt(0).toString(16))).join('/');
+}
+
 function mdLink(d, label) {
   if (!d.docPath) return '';
   // 自包含导出脱离仓库，源文件链接必然失效；共享资源详情页则从 pages/ 向上两级回仓库根。
   if (typeof STANDALONE !== 'undefined' && STANDALONE) return '';
   const prefix = typeof DETAIL_PAGE !== 'undefined' && DETAIL_PAGE ? '../../' : '../';
-  return `<a class="md-link" href="${prefix}${esc(d.docPath)}" target="_blank" onclick="event.stopPropagation()">${label || '📄 源文档'}</a>`;
+  return `<a class="md-link" href="${prefix}${encodeDocPath(d.docPath)}" target="_blank" onclick="event.stopPropagation()">${label || '📄 源文档'}</a>`;
 }
 function apiSpecLink(d, label) {
   if (!d.apiSpecPath) return '';
   if (typeof STANDALONE !== 'undefined' && STANDALONE) return '';
   const prefix = typeof DETAIL_PAGE !== 'undefined' && DETAIL_PAGE ? '../../' : '../';
-  return `<a class="md-link" href="${prefix}${esc(d.apiSpecPath)}" target="_blank" onclick="event.stopPropagation()">${label || '📤 Apifox YAML'}</a>`;
+  return `<a class="md-link" href="${prefix}${encodeDocPath(d.apiSpecPath)}" target="_blank" onclick="event.stopPropagation()">${label || '📤 Apifox YAML'}</a>`;
 }
 function apiIndexLink(d, label) {
   if (!d.apiIndexPath) return '';
   if (typeof STANDALONE !== 'undefined' && STANDALONE) return '';
   const prefix = typeof DETAIL_PAGE !== 'undefined' && DETAIL_PAGE ? '../../' : '../';
-  return `<a class="md-link" href="${prefix}${esc(d.apiIndexPath)}" target="_blank" onclick="event.stopPropagation()">${label || '📚 API 索引'}</a>`;
+  return `<a class="md-link" href="${prefix}${encodeDocPath(d.apiIndexPath)}" target="_blank" onclick="event.stopPropagation()">${label || '📚 API 索引'}</a>`;
 }
 // 详情页链接（pages/<slug>.html，由 build.js 生成）；详情页/自包含导出内部不重复显示。
 function pageLink(d) {

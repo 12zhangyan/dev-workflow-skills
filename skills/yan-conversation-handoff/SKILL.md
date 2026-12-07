@@ -9,7 +9,7 @@ description: 从当前对话生成供下一段 AI 对话继续工作的精简移
 
 让下一位 Agent 不重做已完成工作，也不把摘要误当事实。移交只保留恢复任务所需的目标、当前状态、证据索引、未决边界和最小可执行动作集；不复述聊天历史，不强制接手方走固定 Skill 或流程。
 
-默认保存到 `docs/handoffs/<日期>/<任务>-handoff.md`。用户只要聊天输出或当前项目不适合写文件时，直接返回 Markdown 并明确 `artifacts: 无`。不要登记 HTML 看板。
+默认保存到 同一需求目录下的 `handoff.md`。用户只要聊天输出或当前项目不适合写文件时，直接返回 Markdown 并明确 `artifacts: 无`。不要登记 HTML 看板。
 
 ## 成功标准
 
@@ -33,7 +33,7 @@ description: 从当前对话生成供下一段 AI 对话继续工作的精简移
 
 准备生成完整文档时才读取 [精简模板](reference.md)。
 
-准备落盘时先以当前 Skill 目录解析 [workflow-fs.js](../_shared/scripts/workflow-fs.js) 的绝对路径，用它创建日期目录并检查目标 `file-state`。目标不可读或状态未知时停止写入。已授权更新时先读后改，保留任务外内容，不重复确认；明确授权覆盖精确目标时核验后执行。默认生成路径撞名且用户未锁定文件名时，选择稳定时间/版本后缀并重新检查，报告实际路径；精确路径冲突且未获修改授权时才需裁决。不得自动 add、commit 或 push。
+仅在允许落盘时读取[需求目录协议](../_shared/work-folder.md)，再用 [workflow-fs.js](../_shared/scripts/workflow-fs.js) 检查目标 `file-state`。混合交接按项目约定或 `docs/handoffs/<日期>/` 保存独立文档。同一需求移交指向首页和最小接手证据。已授权更新时先读后改，目标不可读、状态未知或精确路径冲突且未获修改授权时停止受影响写入。正文校验后在获授权时同步首页。不得自动 add、commit 或 push。
 
 落盘后用 [doc-check.js](../_shared/scripts/doc-check.js) 的 `refs <移交文档>` 核对证据索引中的仓库路径和 `路径:行` 引用；`MISSING` 或 `LINE_OUT_OF_RANGE` 必须改正，或在索引中标为已丢失/待恢复，不让接手方按错误定位取证。
 

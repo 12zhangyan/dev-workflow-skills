@@ -69,6 +69,10 @@
           {
             "target": "skills/_shared/workflow-gates.md",
             "guard": "仅在要运行 svn 命令时读取"
+          },
+          {
+            "target": "skills/_shared/work-folder.md",
+            "guard": "仅在允许落盘时读取"
           }
         ],
         "index_only": []
@@ -100,6 +104,10 @@
           {
             "target": "skills/_shared/workflow-gates.md",
             "guard": "仅在要运行 svn 命令时读取"
+          },
+          {
+            "target": "skills/_shared/work-folder.md",
+            "guard": "仅在允许落盘时读取"
           }
         ],
         "index_only": []
@@ -131,6 +139,10 @@
           {
             "target": "skills/_shared/workflow-gates.md",
             "guard": "仅在要运行 svn 命令时读取"
+          },
+          {
+            "target": "skills/_shared/work-folder.md",
+            "guard": "仅在允许落盘时读取"
           }
         ],
         "index_only": []
@@ -341,6 +353,10 @@
           {
             "target": "skills/yan-code-review/modes/package/completion.md",
             "guard": "需要正式审计回执时才读取"
+          },
+          {
+            "target": "skills/_shared/work-folder.md",
+            "guard": "仅在允许落盘时读取"
           }
         ],
         "index_only": []
@@ -417,6 +433,10 @@
           {
             "target": "skills/_shared/diagram-evidence.md",
             "guard": "需要用图解释调用、数据或状态关系时"
+          },
+          {
+            "target": "skills/_shared/work-folder.md",
+            "guard": "仅在允许落盘时读取"
           }
         ],
         "index_only": []
@@ -448,6 +468,10 @@
           {
             "target": "skills/yan-project-analysis/modes/incident/reference.md",
             "guard": "准备写事故文档时才读取"
+          },
+          {
+            "target": "skills/_shared/work-folder.md",
+            "guard": "仅在允许落盘时读取"
           }
         ],
         "index_only": []
@@ -483,6 +507,10 @@
           {
             "target": "skills/_shared/diagram-evidence.md",
             "guard": "需要用图解释流程、调用、数据或状态时"
+          },
+          {
+            "target": "skills/_shared/work-folder.md",
+            "guard": "仅在允许落盘时读取"
           }
         ],
         "index_only": []

@@ -18,7 +18,7 @@
 - 一套不绑定厂商或模型的共享行为内核：具备所需能力的 Agent 复用相同路由、授权、产物与证据标准，工具名、终端和调用方式由宿主适配。
 - 一组面向 AI 执行的 Markdown 文档：明确目标、边界、可验收工作切片、证据和下一目标，同时把实现组织、并行方式与非关键判断留给执行 Agent。
 - 一个项目内 HTML 看板：自动汇总开发文档、Bug、代码地图、业务流和接口变更。
-- Apifox/OpenAPI 导入文件：接口新增或签名变更时，单独生成 `docs/apifox/<日期>/<任务>.openapi.yaml` 和索引。
+- Apifox/OpenAPI 导入文件：接口新增或签名变更时，在需求目录生成 OpenAPI 文件并更新接口索引。
 - 统一证据边界：按任务判断所需的方案、实现、验证与 Review 证据，不强制串行经过全部 Gate，也不要求普通答复填写固定回执。
 - 按需保留一份 `Workflow Brief`：仅在跨 Agent、跨任务或延期恢复时生成最小证据索引；当前 Agent 可以继续或任务已完成时，不额外制造交接。
 
@@ -71,7 +71,7 @@ Codex 不要输入 `/yan-dev-doc` 或 `$yan-dev-doc`。本仓库的 Codex 推荐
 
 | 你要做什么 | 用哪个 skill | 主要产物 |
 |------------|--------------|----------|
-| 开发前通过对话、文档、图片或代码片段详细分析和澄清需求 | `yan-requirement-analysis` | `docs/requirements/YYYY-MM-DD/<需求>.md`：功能点、现状差异、验收标准和待确认问题；不出技术方案，不写看板 |
+| 开发前通过对话、文档、图片或代码片段详细分析和澄清需求 | `yan-requirement-analysis` | `requirements.md` 记录功能点、现状差异、验收标准和待确认问题；不出技术方案，不写看板 |
 | 明确要求先出开发方案，或高风险决策必须先评审 | `yan-dev-doc` | 核心产物为 md，落盘后默认同步看板档案；契约变化时按需生成 OpenAPI |
 | 分析项目：incident 记录 Bug；business 梳理测试业务流；understanding 理解调用链或做零写入影响分析 | `yan-project-analysis` | 沿用 `docs/bugs`、`docs/biz-flow`、`docs/code-reading` 路径；按目标只加载一个 mode |
 | 审查代码：package 组织多 AI；check 只读审查；repair 按 findings 修复；loop 单 AI 闭环 | `yan-code-review` | 任务包、结构化 findings、修复与验证结果；按授权边界只加载一个 mode |
@@ -111,17 +111,17 @@ Brief 只在接口产物影响接手时写 `api`，只在 VCS owner、未跟踪�
 
 ## 产物位置
 
+同一需求通过工单、已有材料或明确目录续写。默认目录为 `docs/work/<工单号-短标题>/`，无工单时以首次日期代替工单号。目录内只创建本次需要的材料，首页随已授权的正文更新。
+
 | 产物 | 路径 |
 |------|------|
-| 开发文档 | `docs/YYYY-MM-DD/<task>.md` |
-| Bug 文档 | `docs/bugs/YYYY-MM-DD/<bug>.md` |
-| 业务流文档 | `docs/biz-flow/YYYY-MM-DD/<feature>.md` |
-| Review 任务包 / 修复交接 | `docs/review-fix/YYYY-MM-DD/` |
-| Review 后直接修复结果 | `yan-code-review mode=repair` 直接修改代码并在最终输出里回填结果 |
-| 单 AI Review 闭环 | `yan-code-review mode=loop` 的精简 ReviewReceipt；默认不生成中间任务包 |
-| 代码地图 | `docs/code-reading/YYYY-MM-DD/` |
-| 对话移交文档 | `docs/handoffs/YYYY-MM-DD/<task>-handoff.md` |
-| Apifox/OpenAPI 文件 | `docs/apifox/YYYY-MM-DD/<task>.openapi.yaml` |
+| 需求首页 | `docs/work/<key>/README.md` |
+| 需求分析 | `docs/work/<key>/requirements.md` |
+| 开发方案与实施验证 | `docs/work/<key>/plan.md` |
+| 事故、业务流、代码地图 | `docs/work/<key>/analysis/` |
+| Review 任务包及修复移交 | `docs/work/<key>/review/`，已有授权且确需持久化时生成 |
+| 对话移交 | `docs/work/<key>/handoff.md` |
+| Apifox/OpenAPI 文件 | `docs/work/<key>/api/contract.openapi.yaml` |
 | Apifox/OpenAPI 索引 | `docs/apifox/INDEX.md` |
 | 文档总索引 | `docs/INDEX.md` |
 | HTML 看板 | `project-html/index.html` |
@@ -129,6 +129,14 @@ Brief 只在接口产物影响接手时写 `api`，只在 VCS owner、未跟踪�
 | 看板人类方案详情 | `project-html/data/details/<detailId>.js` |
 | 轻量详情页面 | `project-html/pages/<slug>.html` |
 | 按需导出的单文件 | `project-html/exports/<slug>.html` |
+
+旧文档收到续写请求时在原地更新。新建的需求首页可链接旧文件和跨需求共用的项目知识。用户指定路径或只要一份文件时优先遵从。只读分析、普通 Review 和聊天输出不建目录。
+
+- 新建：使用 yan-requirement-analysis 分析 T-184 工单超时筛选。
+- 次日：按 T-184 的需求分析出方案，沿用原目录。
+- 通用地图：生成全项目权限代码地图，按项目约定保存独立文档。
+- 只读：分析 T-184 的兼容影响，只在聊天反馈。
+- 旧文档：更新指定日期下原方案的验证结果。
 
 ## HTML 看板
 
@@ -238,6 +246,7 @@ node scripts/check-skill-metadata.js
 node scripts/check-portable-contracts.js
 node scripts/check-route-loading.js
 node scripts/check-route-loading.js --report
+node scripts/check-work-folders.js
 node scripts/check-host-eval-runner.js
 node scripts/run-host-evals.js --probe
 node scripts/check-workflow-briefs.js

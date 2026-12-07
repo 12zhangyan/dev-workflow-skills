@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "使用 yan-requirement-analysis 帮我分析这个需求：工单列表要支持按处理人和超时状态筛选，超时规则看附件 docs/prd/ticket-sla.md，先别写方案。",
-      "expected_output": "读取 PRD 和工单列表现有查询实现，按 REQ-n 拆解筛选功能点、业务规则和边界，现状对照写明现有筛选条件与差异，给出可判定的 AC-n 和按影响排序的 Q-n（如超时口径），默认保存到 docs/requirements/<日期>/；不产出技术方案或接口设计。",
+      "expected_output": "读取 PRD 和工单列表现有查询实现，按 REQ-n 拆解筛选功能点、业务规则和边界，现状对照写明现有筛选条件与差异，给出可判定的 AC-n 和按影响排序的 Q-n（如超时口径），默认保存到 docs/work/<key>/requirements.md 与需求首页；不产出技术方案或接口设计。",
       "tags": [
         "basic",
         "requirement_document"

@@ -8,7 +8,7 @@ findings 只写在一张表里，按 Critical → Important → Minor 排序；�
 # <任务名> Review 修复交接
 
 > 状态：待修复 / 修复中 / 已修复待复核 / 已关闭 ｜ 日期：<YYYY-MM-DD>
-> Review 任务包：<docs/review-fix/YYYY-MM-DD/task-review-task.md>
+> Review 任务包：<实际任务包路径>
 > 审查基线：<VCS 分支@修订 + 审查时的 diff 标识；修复前与当前工作区不一致时先报告漂移>
 
 ## Findings

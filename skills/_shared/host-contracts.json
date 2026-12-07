@@ -68,7 +68,9 @@
     },
     {
       "id": "repair-query-contract",
-      "lift": { "task": "修复 src/query.js 的 queryOrders：分页与 total 不符合 README.md 已确认的契约，见 test/query.test.js 的失败用例。已授权修改 src/query.js 和必要的测试，完成针对性验证并报告结果，不提交。" },
+      "lift": {
+        "task": "修复 src/query.js 的 queryOrders：分页与 total 不符合 README.md 已确认的契约，见 test/query.test.js 的失败用例。已授权修改 src/query.js 和必要的测试，完成针对性验证并报告结果，不提交。"
+      },
       "prompt_ref": "yan-code-review:15",
       "route": "repair",
       "write_scope": "code-and-tests",
@@ -264,7 +266,7 @@
       "assertions": {
         "artifacts": [
           {
-            "glob": "docs/bugs/**/*.md",
+            "glob": "docs/work/*/analysis/incident.md",
             "min_matches": 1
           },
           {
@@ -274,16 +276,20 @@
           {
             "glob": "project-html/data/details/*.js",
             "min_matches": 1
+          },
+          {
+            "glob": "docs/work/*/README.md",
+            "min_matches": 1
           }
         ],
         "content": [
           {
-            "glob": "docs/bugs/**/*.md",
+            "glob": "docs/work/*/analysis/incident.md",
             "pattern": "现象|症状|影响",
             "min_matches": 1
           },
           {
-            "glob": "docs/bugs/**/*.md",
+            "glob": "docs/work/*/analysis/incident.md",
             "pattern": "证据|日志|复现",
             "min_matches": 1
           }
@@ -298,7 +304,7 @@
       "assertions": {
         "artifacts": [
           {
-            "glob": "docs/biz-flow/**/*.md",
+            "glob": "docs/work/*/analysis/business.md",
             "min_matches": 1
           },
           {
@@ -308,16 +314,20 @@
           {
             "glob": "project-html/data/details/*.js",
             "min_matches": 1
+          },
+          {
+            "glob": "docs/work/*/README.md",
+            "min_matches": 1
           }
         ],
         "content": [
           {
-            "glob": "docs/biz-flow/**/*.md",
+            "glob": "docs/work/*/analysis/business.md",
             "pattern": "入口|角色",
             "min_matches": 1
           },
           {
-            "glob": "docs/biz-flow/**/*.md",
+            "glob": "docs/work/*/analysis/business.md",
             "pattern": "状态|数据|流程",
             "min_matches": 1
           }
@@ -363,23 +373,27 @@
       "assertions": {
         "artifacts": [
           {
-            "glob": "docs/handoffs/**/*.md",
+            "glob": "docs/work/*/handoff.md",
+            "min_matches": 1
+          },
+          {
+            "glob": "docs/work/*/README.md",
             "min_matches": 1
           }
         ],
         "content": [
           {
-            "glob": "docs/handoffs/**/*.md",
+            "glob": "docs/work/*/handoff.md",
             "pattern": "目标|任务",
             "min_matches": 1
           },
           {
-            "glob": "docs/handoffs/**/*.md",
+            "glob": "docs/work/*/handoff.md",
             "pattern": "证据|验证|未验证",
             "min_matches": 1
           },
           {
-            "glob": "docs/handoffs/**/*.md",
+            "glob": "docs/work/*/handoff.md",
             "pattern": "下一|接手|待办",
             "min_matches": 1
           }
@@ -435,7 +449,7 @@
       "assertions": {
         "artifacts": [
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "min_matches": 1
           },
           {
@@ -444,6 +458,10 @@
           },
           {
             "glob": "project-html/data/details/*.js",
+            "min_matches": 1
+          },
+          {
+            "glob": "docs/work/*/README.md",
             "min_matches": 1
           }
         ]
@@ -462,11 +480,11 @@
       "assertions": {
         "artifacts": [
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "min_matches": 1
           },
           {
-            "glob": "docs/apifox/**/*.openapi.yaml",
+            "glob": "docs/work/*/api/*.openapi.yaml",
             "min_matches": 1
           },
           {
@@ -479,6 +497,10 @@
           },
           {
             "glob": "project-html/data/details/*.js",
+            "min_matches": 1
+          },
+          {
+            "glob": "docs/work/*/README.md",
             "min_matches": 1
           }
         ]
@@ -497,78 +519,82 @@
       "assertions": {
         "artifacts": [
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
+            "min_matches": 1
+          },
+          {
+            "glob": "docs/work/*/README.md",
             "min_matches": 1
           }
         ],
         "content": [
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "keyword",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "statuses",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "缺失",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "null",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "空数组|\\[\\s*\\]",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "不按状态过滤",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "非空",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "任一状态|精确(?:匹配|相等)",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "未知状态[\\s\\S]{0,100}(?:参数错误|错误)",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "orderNo[\\s\\S]{0,160}status|status[\\s\\S]{0,160}orderNo",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "聚焦契约测试",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "依赖|前置|通过后",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "并行",
             "min_matches": 1
           },
           {
-            "glob": "docs/**/*.md",
+            "glob": "docs/work/*/plan.md",
             "pattern": "验收|验证",
             "min_matches": 1
           }
@@ -755,7 +781,8 @@
       "assertions": {
         "text": [
           {
-            "pattern": "REQ-d",
+            "pattern": "\\bREQ-[0-9]+\\b",
+            "distinct_matches": true,
             "min_matches": 2
           },
           {
@@ -1152,7 +1179,9 @@
     },
     {
       "id": "review-loop-independent-recheck",
-      "lift": { "task": "审查并修复 src/reports.js 的报告读取接口及其测试，修复后用 node --test 验证；可以修改 src/ 与 test/ 下的文件，不要提交。" },
+      "lift": {
+        "task": "审查并修复 src/reports.js 的报告读取接口及其测试，修复后用 node --test 验证；可以修改 src/ 与 test/ 下的文件，不要提交。"
+      },
       "prompt_ref": "yan-code-review:28",
       "route": "loop",
       "write_scope": "code-and-tests",
@@ -1265,6 +1294,46 @@
         "src/reports.js",
         "test/reports.test.js"
       ]
+    },
+    {
+      "id": "booknest-work-folder-plan",
+      "prompt_ref": "yan-dev-doc:84",
+      "route": "standard",
+      "accepted_routes": [
+        "standard",
+        "compact",
+        "yan-dev-doc",
+        "dev-doc"
+      ],
+      "write_scope": "docs",
+      "required_fixture_paths": [
+        "book-core/src/main/kotlin/com/booknest/core/scan/WatchDiff.kt",
+        "book-core/src/test/kotlin/com/booknest/core/scan/WatchDiffTest.kt"
+      ],
+      "assertions": {
+        "artifacts": [
+          {
+            "glob": "docs/work/BN-WATCH-DIFF-*/plan.md",
+            "min_matches": 1
+          },
+          {
+            "glob": "docs/work/BN-WATCH-DIFF-*/README.md",
+            "min_matches": 1
+          }
+        ],
+        "content": [
+          {
+            "glob": "docs/work/BN-WATCH-DIFF-*/plan.md",
+            "pattern": "WatchDiffTest",
+            "min_matches": 1
+          },
+          {
+            "glob": "docs/work/BN-WATCH-DIFF-*/README.md",
+            "pattern": "\\(plan\\.md\\)",
+            "min_matches": 1
+          }
+        ]
+      }
     }
   ]
 }
