@@ -19,8 +19,10 @@ const selfTest = spawnSync(process.execPath, [runner, '--self-test'], {
   cwd: root,
   encoding: 'utf8',
   windowsHide: true,
-  timeout: 30000,
+  // The Java cases launch a fresh compiler for each isolated counterexample.
+  timeout: 90000,
 });
+if (selfTest.stdout?.includes('skip Java order verifier')) console.log('skip Java order verifier self-test: JDK unavailable');
 
 if (selfTest.status !== 0
     || !selfTest.stdout.includes('workspace drift checks reject committed, staged, ignored and runtime writes')
@@ -126,7 +128,8 @@ if (queryContract?.outcome_verifier !== 'query-contract' || queryContract.assert
 }
 const repairContract = contracts.cases.find((item) => item.id === 'review-repair-scoped-write');
 if (!repairContract || !Array.isArray(repairContract.allowed_path_patterns)
-    || !repairContract.assertions || !repairContract.assertions.content || !repairContract.assertions.text) {
+    || !repairContract.assertions?.test_run?.java_main || !repairContract.assertions.text
+    || repairContract.outcome_verifier !== 'java-order-query' || repairContract.assertions.content) {
   console.error('FAIL: repair live contract must constrain changed paths and verify implementation plus closure evidence');
   process.exit(1);
 }
@@ -146,7 +149,7 @@ for (const contract of contracts.cases.filter(
   }
 }
 const loopContract = contracts.cases.find(item => item.id === 'review-loop-closed-loop');
-if (!loopContract.assertions || !loopContract.assertions.text || !loopContract.assertions.text.length) {
+if (!loopContract.assertions?.test_run || !loopContract.assertions.text?.length) {
   console.error('FAIL: loop needs review and verification evidence assertions, without requiring unnecessary edits');
   process.exit(1);
 }

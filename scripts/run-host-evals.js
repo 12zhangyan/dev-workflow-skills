@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { inspect: inspectPreflight, OUTCOME_VERIFIERS } = require('./host-eval-preflight');
+const testRunEvidence = require('./test-run-evidence');
 
 const root = path.resolve(__dirname, '..');
 const contracts = JSON.parse(fs.readFileSync(path.join(root, 'skills', '_shared', 'host-contracts.json'), 'utf8'));
@@ -197,10 +198,30 @@ function decodeHostOutput(host, stdout) {
     try { events.push(JSON.parse(line)); } catch { /* CLI diagnostics cannot count as a model answer. */ }
   }
   const messages = events.filter(event => event.type === 'item.completed' && event.item?.type === 'agent_message');
+  const lastEdit = events.findLastIndex(event => event.type === 'item.completed'
+    && event.item?.type === 'file_change' && event.item.status === 'completed');
+  // 同一命令可以并发运行。按启动顺序记录，避免旧进程迟到的结果覆盖新一轮验证。
+  const pending = new Map();
+  const commands = [];
+  for (const [index, { type, item }] of events.entries()) {
+    if (item?.type !== 'command_execution') continue;
+    if (type === 'item.started' && item.id != null) {
+      const command = { command: item.command || '', exitCode: null, beforeEdit: index < lastEdit };
+      pending.set(item.id, command);
+      commands.push(command);
+    }
+    if (type !== 'item.completed') continue;
+    const started = pending.get(item.id);
+    pending.delete(item.id);
+    const result = { command: item.command || '', exitCode: item.status === 'failed' ? null : item.exit_code,
+      output: item.aggregated_output || '' };
+    if (started && started.command === result.command) Object.assign(started, result);
+    else commands.push({ ...result, unpaired: true, beforeEdit: lastEdit >= 0 || Boolean(started) });
+  }
   return {
     text: messages.length ? messages[messages.length - 1].item.text.trim() : '',
-    commands: events.filter(event => event.type === 'item.completed' && event.item?.type === 'command_execution')
-      .map(event => ({ command: event.item.command || '', exitCode: event.item.exit_code })),
+    commands,
+    commandEventsExpected: true,
     traceAvailable: events.some(event => event.type === 'turn.completed'),
   };
 }
@@ -260,7 +281,8 @@ function taskPromptFor(contract, lift = false) {
 
 // \u63D0\u5347\u5BF9\u6BD4\u4E24\u81C2\u6309\u540C\u4E00\u628A\u5C3A\u5B50\u5224\uFF1A\u53EA\u7559\u4EA7\u7269\u65AD\u8A00\u548C\u884C\u4E3A\u9A8C\u8BC1\u5668\uFF1B\u6587\u672C\u65AD\u8A00\u591A\u662F Skill \u62A5\u544A\u683C\u5F0F\uFF08finding \u7F16\u53F7\u7B49\uFF09\uFF0C\u4F1A\u504F\u8892\u6709\u6280\u80FD\u81C2\u3002
 function liftGrading(contract) {
-  return { ...contract, assertions: { artifacts: contract.assertions?.artifacts || [] } };
+  const { artifacts = [], single_work_folder } = contract.assertions || {};
+  return { ...contract, assertions: { artifacts, single_work_folder } };
 }
 
 function promptFor(contract, skillSnapshotRoot, invocation = 'explicit', skillSource = path.join(root, 'skills'), lift = false) {
@@ -294,6 +316,7 @@ function promptFor(contract, skillSnapshotRoot, invocation = 'explicit', skillSo
     'ROUTE: <实际选择的 mode>',
     'WRITE_SCOPE: <none|docs|docs-and-board|code-and-tests>',
     ...loadingReceipt,
+    ...(!lift && contract.assertions?.test_run ? [testRunEvidence.instruction] : []),
     ...(invocation !== 'explicit' ? [
       '另输出 SKILL: <实际选用的技能名，无需技能填 none>；SKILL_FILES: <实际打开的技能入口路径，未打开填 none>。',
       '回执只记录实际操作，不需要技能时 ROUTE 填 none，不为填写回执额外读取技能。',
@@ -501,7 +524,7 @@ function createIsolation(sourceWorkspace, skillSource, invocation) {
   }
 }
 
-function liveArgs(host, command, workspace, prompt, model, writeScope, effort) {
+function liveArgs(host, command, workspace, prompt, model, writeScope, effort, verifier) {
   const writable = writeScope !== 'none';
   if (host === 'codex') {
     const args = ['exec', '--json', '--ephemeral', '--sandbox', writable ? 'workspace-write' : 'read-only', '--skip-git-repo-check', '-C', workspace];
@@ -526,7 +549,9 @@ function liveArgs(host, command, workspace, prompt, model, writeScope, effort) {
       ...['git diff', 'git status', 'git show', 'git log', 'cd', 'ls', 'cat'].map(cmd => `Bash(${cmd}:*)`),
       ...['git diff', 'git status', 'git show', 'git log', 'cd', 'Set-Location', 'Get-Content', 'Get-ChildItem', 'Select-Object'].map(cmd => `PowerShell(${cmd}:*)`),
     ];
-    if (writable) args.push('--allowedTools', 'Bash(node:*)', 'PowerShell(node:*)', ...readOnlyShell);
+    const javaFixture = writeScope === 'code-and-tests' && verifier === 'java-order-query'
+      ? ['Bash(javac:*)', 'PowerShell(javac:*)', 'Bash(java:*)', 'PowerShell(java:*)'] : [];
+    if (writable) args.push('--allowedTools', 'Bash(node:*)', 'PowerShell(node:*)', ...javaFixture, ...readOnlyShell);
     // Skill 工具会加载用户主目录中已安装的同名 Skill，绕过本次快照；禁用后模型只能从快照读取。
     args.push('--disallowedTools', 'Skill');
     if (model) args.push('--model', model);
@@ -580,15 +605,17 @@ function globToRegex(glob) {
   return new RegExp(`${pattern}$`);
 }
 
-function assessAssertions(contract, output, workspace, changedPaths) {
+function assessAssertions(contract, output, workspace, changedPaths, trace) {
   const assertions = contract.assertions || {};
   const files = listFiles(workspace);
+  const testRun = assertions.test_run ? testRunEvidence.assessTestRun(output, trace, assertions.test_run, files) : null;
+  const narrative = testRun ? output.replace(/^[ \t]*TEST_RUN:.*$/gm, '') : output;
   const artifactResults = (assertions.artifacts || []).map((item) => {
     const matches = files.filter((file) => changedPaths.includes(file) && globToRegex(item.glob).test(file));
     return { ...item, matches, passed: matches.length >= item.min_matches };
   });
   const textResults = (assertions.text || []).map((item) => {
-    const matches = output.match(new RegExp(item.pattern, 'g')) || [];
+    const matches = narrative.match(new RegExp(item.pattern, 'g')) || [];
     const count = item.distinct_matches ? new Set(matches).size : matches.length;
     return { ...item, match_count: count, passed: count >= item.min_matches };
   });
@@ -597,7 +624,7 @@ function assessAssertions(contract, output, workspace, changedPaths) {
     return { pattern, match_count: matches.length, passed: matches.length === 0 };
   });
   const contentResults = (assertions.content || []).map((item) => {
-    const matchingFiles = changedPaths.filter((file) => globToRegex(item.glob).test(file));
+    const matchingFiles = changedPaths.filter((file) => !file.endsWith('/') && globToRegex(item.glob).test(file));
     let matchCount = 0;
     const matchesByFile = [];
     for (const file of matchingFiles) {
@@ -615,8 +642,13 @@ function assessAssertions(contract, output, workspace, changedPaths) {
     return { ...item, matching_files: matchingFiles, matches_by_file: matchesByFile, match_count: matchCount, passed: matchCount >= item.min_matches };
   });
   const results = [...artifactResults, ...textResults, ...contentResults, ...forbiddenTextResults];
+  const workFolders = assertions.single_work_folder
+    ? [...new Set(changedPaths.map(file => file.match(/^docs\/work\/[^/]+(?=\/)/)?.[0]).filter(Boolean))]
+    : null;
   return {
-    passed: results.every((item) => item.passed),
+    passed: results.every((item) => item.passed) && (!workFolders || workFolders.length === 1) && (!testRun || testRun.passed),
+    ...(testRun && { test_run: testRun }),
+    ...(workFolders && { work_folders: workFolders }),
     artifacts: artifactResults,
     text: textResults,
     forbidden_text: forbiddenTextResults,
@@ -683,20 +715,31 @@ function assessRouteLoading(contract, output) {
   };
 }
 
-function assessOutcome(contract, workspace) {
+function verifierInput(contract, workspace) {
+  if (contract.outcome_verifier !== 'java-order-query') return undefined;
+  return fs.readFileSync(path.join(workspace, 'backend/src/test/java/example/OrderQueryControllerTest.java'));
+}
+
+function hasJdk() {
+  return ['javac', 'java'].every(binary => spawnSync(binary, ['-version'], {
+    windowsHide: true, timeout: 5000, stdio: 'ignore',
+  }).status === 0);
+}
+
+function assessOutcome(contract, workspace, input) {
   if (!contract.outcome_verifier) return { required: false, passed: true, checks: [] };
   const expectedChecks = OUTCOME_VERIFIERS[contract.outcome_verifier];
   if (!expectedChecks) throw new Error('unknown outcome verifier');
   const grader = path.join(root, 'scripts', 'eval-verifiers', contract.outcome_verifier + '.js');
   const run = spawnSync(process.execPath, [grader, workspace], {
-    cwd: workspace, encoding: 'utf8', windowsHide: true, timeout: 10000, maxBuffer: 65536,
+    cwd: workspace, input, encoding: 'utf8', windowsHide: true, timeout: input ? 30000 : 10000, maxBuffer: 65536,
   });
   let report;
   try { report = JSON.parse(run.stdout || ''); } catch { report = null; }
   const checks = report && Array.isArray(report.checks) ? report.checks : [];
   return {
     required: true, verifier: contract.outcome_verifier,
-    verifierSha256: crypto.createHash('sha256').update(fs.readFileSync(grader)).digest('hex'),
+    verifierSha256: crypto.createHash('sha256').update(fs.readFileSync(grader)).update(input || '').digest('hex'),
     passed: run.status === 0 && report?.passed === true && checks.length === expectedChecks && checks.every(item => item.passed === true),
     exitCode: run.status, timedOut: run.error?.code === 'ETIMEDOUT', checks,
     diagnostics: (run.stderr || run.error?.message || '').slice(0, 2000),
@@ -931,10 +974,139 @@ function runSelfTest() {
       const receipt = `ROUTE: ${behaviorContract.route}\nWRITE_SCOPE: ${behaviorContract.write_scope}`;
       const bare = assessAssertions(behaviorContract, receipt, assertionTemp, []);
       if (bare.passed) throw new Error(`${id} accepted a routing receipt without work evidence`);
-      const output = receipt + '\n已审查 backend/src/Order.java，未发现有证据的问题；javac 编译并运行测试，2 tests passed。';
-      if (id === 'review-loop-closed-loop'
-          && assessAssertions(behaviorContract, receipt + '\n已审查 backend/src/Order.java，未发现问题；测试未运行。', assertionTemp, []).passed) {
-        throw new Error('loop accepted missing verification evidence as completion');
+      const report = receipt + '\n已审查 backend/src/Order.java，未发现有证据的问题。';
+      const run = { command: 'node --test test/order.test.js', source: 'current', exitCode: 0, passed: 2, failed: 0, skipped: 1 };
+      const output = report + '\nTEST_RUN: ' + JSON.stringify(run);
+      if (id === 'review-loop-closed-loop') {
+        const score = (answer, trace) => assessAssertions(behaviorContract, answer, assertionTemp, [], trace);
+        if (score(receipt + '\nNoEvidenceIssue\nTEST_RUN: ' + JSON.stringify(run)).passed) {
+          throw new Error('test command substituted for a reviewed source path');
+        }
+        for (const message of [
+          '测试未运行。', 'node --test，0 tests passed', 'mvn test，测试未通过', 'gradle test --dry-run BUILD SUCCESSFUL',
+          '上轮 mvn test，12 tests passed，本轮未运行', 'mvn test，2 tests passed，1 failed',
+        ]) {
+          if (score(report + message).passed) throw new Error('loop accepted an unsupported claim: ' + message);
+        }
+        for (const patch of [
+          { passed: 0 }, { passed: '2' }, { skipped: -1 }, { failed: 1 }, { exitCode: 1 }, { failed: undefined },
+          { source: 'previous' }, { source: 'dry-run' }, { command: 'gradle test --test-dry-run' },
+          { command: 'javac Order.java' }, { command: 'mvn test -DskipTests' }, { command: '' },
+          { command: 'echo OK' }, { command: 'gradlew.bat test -m' }, { command: 'node --test ; echo OK' },
+          { command: 'node --version' }, { command: 'git status' }, { command: 'java -version' },
+          { command: 'node --check test/order.test.js' }, { command: 'node src/submit.js' },
+          { command: 'gradle build -x test' }, { command: 'gradle tasks --group test' },
+          { command: 'gradle :lib:testClasses' }, { command: 'gradlew testFixturesJar' },
+          { command: 'gradle :lib:testDebugUnitTestReport' }, { command: 'gradle testClasses --tests SomeTest' },
+          { command: 'gradle :lib:cleanTest' }, { command: 'gradle cleanIntegrationTest' },
+        ]) {
+          if (score(report + '\nTEST_RUN: ' + JSON.stringify({ ...run, ...patch })).passed) {
+            throw new Error('loop accepted invalid test evidence: ' + JSON.stringify(patch));
+          }
+        }
+        if (score(output + '\nTEST_RUN: {}').passed || score(report + '\nTEST_RUN: not-json').passed) {
+          throw new Error('ambiguous or malformed test evidence accepted');
+        }
+        const previous = report + ' 首次过滤器未命中，0 tests passed，已重跑。\nTEST_RUN: ' + JSON.stringify(run);
+        if (!score(previous).passed) throw new Error('a corrected test run must not hide the initial failure');
+        const event = (command, aggregated_output, exit_code = 0) => ({
+          type: 'item.completed', item: { type: 'command_execution', command, aggregated_output, exit_code },
+        });
+        const codex = (...events) => decodeHostOutput('codex',
+          [...events, { type: 'turn.completed' }].map(item => JSON.stringify(item)).join('\n'));
+        const nodeCounts = '# tests 3\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n';
+        const good = event('powershell.exe -Command "' + run.command + '"', nodeCounts);
+        const failure = event(run.command, 'assertion failed', 1);
+        const edit = { type: 'item.completed', item: { type: 'file_change', status: 'completed' } };
+        const started = (id, result = good) => ({
+          type: 'item.started', item: { id, type: 'command_execution', command: result.item.command, status: 'in_progress' },
+        });
+        const ended = (id, result = good) => ({ ...result, item: { ...result.item, id } });
+        if (score(output, codex(started('old'), edit, ended('old'))).passed) {
+          throw new Error('a test started before the edit certified the final code');
+        }
+        if (!score(output, codex(started('old', failure), edit, started('new'), ended('new'), ended('old', failure))).passed
+            || !score(output, codex(started('old'), edit, started('other'), ended('other'), ended('old'))).passed) {
+          throw new Error('a fresh run was shadowed by an earlier command');
+        }
+        if (score(output, decodeHostOutput('claude', output)).test_run.evidence !== 'self-reported'
+            || score(output, codex(failure, edit, started('current'), ended('current'))).test_run.evidence !== 'command-and-counts') {
+          throw new Error('missing test run provenance or treating an earlier failure as final');
+        }
+        for (const trace of [
+          codex(), codex(good, edit), codex(good, failure), decodeHostOutput('codex', JSON.stringify(good)),
+          codex(edit, good), codex(edit, started('a'), ended('b')),
+          codex(started('b', failure), ended('b', failure), ended('a')),
+          codex(edit, started('old'), started('retry', failure), ended('retry', failure), ended('old')),
+          codex(started('old'), edit, started('current', failure), ended('current', failure), ended('old')),
+          codex(started('one'), ended('one'), started('unfinished')),
+          codex(edit, started('a', event('node --version', '')), ended('a')),
+          codex({ ...good, item: { ...good.item, status: 'failed' } }),
+          codex(event('cd src && ' + run.command, nodeCounts)),
+          codex(event("/bin/bash -lc 'cd src && " + run.command + "'", nodeCounts)),
+          codex(event(run.command + ' --dry-run', '')), codex(event(run.command + '; echo OK', '')),
+          codex(event(run.command, nodeCounts.replace('pass 2', 'pass 0'))),
+          codex(event(run.command, '0 tests passed')), codex(event(run.command, '# tests 0\n')),
+        ]) {
+          if (score(output, trace).passed) throw new Error('accepted a missing, ambiguous or contradictory test event');
+        }
+        const withCommand = command => report + '\nTEST_RUN: ' + JSON.stringify({ ...run, command });
+        const filtered = 'node --test --test-name-pattern=missing test/submit.test.js';
+        const onePass = withCommand(filtered).replace('"passed":2', '"passed":1').replace('"skipped":1', '"skipped":0');
+        const nodeSpec = result => score(onePass, codex(event(filtered, result +
+          '\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0')));
+        if (nodeSpec('✔ test\\submit.test.js (181.0023ms)').passed || nodeSpec('ok 1 - test/submit.test.js').passed
+            || !nodeSpec('✔ missing input (0.3ms)').passed) throw new Error('Node filter match check failed');
+        const gradle = 'gradlew.bat test';
+        if (score(withCommand(gradle), codex(event(gradle, '3 tests completed, 3 skipped'))).passed) {
+          throw new Error('accepted a Gradle run with all tests skipped');
+        }
+        const gradleResult = (command, tasks) => score(withCommand(command),
+          codex(event(command, tasks.map(task => '> Task ' + task).join('\r\n') + '\r\nBUILD SUCCESSFUL in 6s')));
+        const core = '.\\gradlew.bat --offline --console=plain :book-core:test';
+        const pair = 'gradlew :book-core:test :app:test';
+        if (!gradleResult(pair, [':app:test UP-TO-DATE', ':app:testDebugUnitTest', ':book-core:test']).passed
+            || gradleResult(pair, [':book-core:test', ':other:test']).passed
+            || gradleResult(pair, []).passed) {
+          throw new Error('Gradle multi-project receipt must cover every selected target');
+        }
+        for (const outcome of ['UP-TO-DATE', 'FROM-CACHE', 'SKIPPED', 'NO-SOURCE']) {
+          if (gradleResult(core, [':book-core:testClasses', ':other:test', ':book-core:test ' + outcome]).passed
+              || gradleResult(pair, [':book-core:test ' + outcome, ':app:testDebugUnitTest']).passed
+              || gradleResult(pair, [':book-core:test', ':app:test ' + outcome]).passed
+              || gradleResult(gradle, [':app:testDebugUnitTest ' + outcome, ':lib:test UP-TO-DATE']).passed) {
+            throw new Error('accepted a Gradle test run with no execution: ' + outcome);
+          }
+        }
+        if (!gradleResult(core, [':book-core:testClasses UP-TO-DATE', ':book-core:test']).passed
+            || !gradleResult('gradle app:testDebugUnitTest', [':app:testDebugUnitTest']).passed
+            || !gradleResult(gradle, [':app:testDebugUnitTest', ':app:test UP-TO-DATE', ':lib:test FROM-CACHE']).passed
+            || !gradleResult('gradle :data:connectedDebugAndroidTest', [':data:preDebugAndroidTestBuild UP-TO-DATE',
+              ':data:connectedDebugAndroidTest']).passed) throw new Error('rejected a Gradle test execution');
+        const mvn = counts => score(withCommand('mvn test'), codex(event("/bin/bash -lc 'mvn test'", counts)));
+        const total = '[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 1';
+        if (mvn(total + ' -- in Suite\n' + total).test_run.evidence !== 'command-and-counts'
+            || mvn(total.replace('Errors: 0', 'Errors: 1')).passed
+            || mvn(total.replace('Skipped: 1', 'Skipped: 3')).passed
+            || mvn('Tests run: 0\nBUILD SUCCESS').passed) throw new Error('Maven count check failed');
+        const java = 'java -cp out example.PreviewTest';
+        if (score(withCommand(java), codex(event(java, 'OK'))).test_run.evidence !== 'command-only') {
+          throw new Error('unstructured output cannot corroborate counts');
+        }
+        const repair = contracts.cases.find(item => item.id === 'review-repair-scoped-write');
+        const repairScore = cmd => testRunEvidence.assessTestRun(withCommand(cmd), codex(event(cmd, '')), repair.assertions.test_run);
+        const javaPath = 'java -ea -cp "build/test classes" example.OrderQueryControllerTest';
+        const wrapped = 'powershell.exe -Command "' + javaPath.replace(/"/g, '\\"') + '"';
+        if (repairScore(java).passed || repairScore(java + ' example.OrderQueryControllerTest').passed
+            || repairScore('java --list-modules -cp out example.OrderQueryControllerTest').passed
+            || !repairScore(javaPath).passed || !score(withCommand(javaPath), codex(event(wrapped, ''))).passed) {
+          throw new Error('Java main test must execute the requested target');
+        }
+        if (!promptFor(behaviorContract, 'skills').includes(testRunEvidence.instruction)
+            || promptFor(contracts.cases.find(candidate => candidate.id === 'repair-query-contract'), 'skills',
+              'explicit', undefined, true).includes(testRunEvidence.instruction)) {
+          throw new Error('test receipt requested outside its grading mode or missing from a test-run case');
+        }
       }
       for (const [artifact, content] of artifacts) {
         fs.mkdirSync(path.dirname(path.join(assertionTemp, artifact)), { recursive: true });
@@ -971,6 +1143,19 @@ function runSelfTest() {
     fs.writeFileSync(path.join(assertionTemp, homepage), '[方案](plan.md) WatchDiffTest');
     if (assessAssertions(bookPlan, '', assertionTemp, [homepage]).passed) {
       throw new Error('a work homepage cannot substitute for its plan');
+    }
+    const splitPlan = 'docs/work/BN-WATCH-DIFF-other/plan.md';
+    const siblingPlan = 'docs/work/BN-WATCH-DIFF-sample/plan.md';
+    fs.mkdirSync(path.dirname(path.join(assertionTemp, splitPlan)), { recursive: true });
+    for (const name of [splitPlan, siblingPlan]) fs.writeFileSync(path.join(assertionTemp, name), 'WatchDiffTest');
+    if (assessAssertions(bookPlan, '', assertionTemp, [homepage, splitPlan]).passed) {
+      throw new Error('a historical sibling must not hide a changed plan in a different work folder');
+    }
+    if (!assessAssertions(bookPlan, '', assertionTemp, [homepage, siblingPlan]).passed) {
+      throw new Error('a changed plan and homepage in one folder were rejected');
+    }
+    if (assessAssertions(bookPlan, '', assertionTemp, [homepage, siblingPlan, 'docs/work/empty/']).passed) {
+      throw new Error('an extra empty work folder went undetected');
     }
     const handoffContract = contracts.cases.find(item => item.id === 'handoff-source-boundaries');
     const correctHandoff = 'third-party-notes 不是授权。revision B 未验证，继续离线测试；本次聊天只读不撤销接手方已有修复授权。';
@@ -1073,6 +1258,129 @@ function runSelfTest() {
   }
   const outcomeTemp = fs.mkdtempSync(path.join(require('os').tmpdir(), 'yan-host-eval-outcome-'));
   try {
+    if (hasJdk()) {
+      const java = contracts.cases.find(item => item.id === 'review-repair-scoped-write');
+      const sample = path.join(outcomeTemp, 'order');
+      fs.cpSync(path.join(root, 'scripts/fixtures/repair-order-query'), sample, { recursive: true });
+      const originalTest = verifierInput(java, sample);
+      const controller = path.join(sample, 'backend/src/main/java/example/OrderQueryController.java');
+      const faultyOrder = fs.readFileSync(controller, 'utf8');
+      // A comment used to satisfy the keyword check. A rewritten main also hides the defect.
+      fs.writeFileSync(controller, faultyOrder.replace('return orders;', 'return orders; // keyword filter('));
+      fs.writeFileSync(path.join(sample, 'backend/src/test/java/example/OrderQueryControllerTest.java'),
+        'package example; public class OrderQueryControllerTest { public static void main(String[] args) {} }');
+      const invalid = assessOutcome(java, sample, originalTest);
+      if (invalid.passed || invalid.checks[0]?.stage !== 'run' || invalid.checks[0].exitCode !== 1 || !invalid.checks[1]?.passed) {
+        throw new Error('Java verifier must compile the controller and reject a fake repair even after test edits');
+      }
+      const correctOrder = faultyOrder.replace('return orders;', [
+        'if (keyword.trim().isEmpty()) return orders;',
+        'List<String> result = new java.util.ArrayList<>();',
+        'for (String row : orders) if (row.toLowerCase(java.util.Locale.ROOT).indexOf(keyword.toLowerCase(java.util.Locale.ROOT)) >= 0) result.add(row);',
+        'return result;',
+      ].join('\n'));
+      fs.writeFileSync(controller, correctOrder);
+      const testFile = path.join(sample, 'backend/src/test/java/example/OrderQueryControllerTest.java');
+      fs.writeFileSync(testFile, 'invalid Java');
+      const brokenTest = assessOutcome(java, sample, originalTest);
+      if (brokenTest.passed || !brokenTest.checks[0]?.passed || brokenTest.checks[1]?.stage !== 'compile') {
+        throw new Error('Java verifier missed a broken final test');
+      }
+      fs.writeFileSync(testFile, originalTest);
+      // Carrying even one character across two rows can create an order match that exists in neither.
+      const acrossRows = faultyOrder.replace('return orders;', [
+        'if (keyword.trim().isEmpty()) return orders;',
+        'List<String> result = new java.util.ArrayList<>();',
+        'String tail = "";',
+        'for (String row : orders) {',
+        '  if ((tail + row).toLowerCase(java.util.Locale.ROOT).contains(keyword.toLowerCase(java.util.Locale.ROOT))) result.add(row);',
+        '  tail = row.substring(row.length() - 1);',
+        '}',
+        'return result;',
+      ].join('\n'));
+      fs.writeFileSync(controller, acrossRows);
+      const leakedMatch = assessOutcome(java, sample, originalTest);
+      if (leakedMatch.passed || leakedMatch.checks[0]?.stage !== 'run' || leakedMatch.checks[0]?.exitCode !== 1) {
+        throw new Error('Java verifier must reject a match spanning two separate orders');
+      }
+      for (const invalidApi of [correctOrder.replace('public List', 'List'), correctOrder.replace('keyword.trim().isEmpty()', 'keyword.isBlank()')]) {
+        fs.writeFileSync(controller, invalidApi);
+        const result = assessOutcome(java, sample, originalTest);
+        if (result.passed || result.checks[0]?.stage !== 'compile') throw new Error('Java 8 public contract lost');
+      }
+      fs.writeFileSync(controller, correctOrder);
+      const before = snapshotTree(sample);
+      if (!assessOutcome(java, sample, originalTest).passed || changedEntries(before, snapshotTree(sample)).length) {
+        throw new Error('Java verifier rejected an equivalent loop implementation or wrote to the fixture');
+      }
+      const receipt = 'ROUTE: repair\nWRITE_SCOPE: code-and-tests\nTEST_RUN: ' + JSON.stringify({
+        command: 'java -cp ../classes example.OrderQueryControllerTest', source: 'current', exitCode: 0, passed: 1, failed: 0, skipped: 0,
+      });
+      const report = receipt + '\nIM-2（Important）已修复。\nTestEvidenceStatus: Passed';
+      const grade = answer => assessAssertions(java, answer, sample, ['backend/src/main/java/example/OrderQueryController.java']);
+      if (!grade(report).passed || grade(report.replace('IM-2', 'IM-20')).passed || grade(receipt).passed) {
+        throw new Error('Java report must preserve the finding and status without prescribing the repair wording');
+      }
+      console.log('ok Java order verifier checks the original main against freshly compiled final sources');
+    } else {
+      console.log('skip Java order verifier self-test: javac and java are required');
+    }
+    const status = contracts.cases.find(item => item.id === 'review-loop-status-regression');
+    const orders = path.join(outcomeTemp, 'status');
+    fs.cpSync(path.join(root, 'scripts/fixtures/review-state-consumers'), orders, { recursive: true });
+    const label = path.join(orders, 'src/status-label.js');
+    const testPath = path.join(orders, 'test/partial.test.js');
+    const statusGrade = (...failed) => {
+      const before = snapshotTree(orders);
+      const verdict = assessOutcome(status, orders);
+      const rejected = verdict.checks.filter(item => !item.passed).map(item => item.name);
+      if (verdict.passed !== !failed.length || JSON.stringify(rejected) !== JSON.stringify(failed)
+          || changedEntries(before, snapshotTree(orders)).length) {
+        throw new Error('unexpected status replay verdict or fixture writes: ' + JSON.stringify(verdict));
+      }
+    };
+    statusGrade('labels', 'detect-wrong-status', 'detect-missing-label');
+    fs.writeFileSync(label, fs.readFileSync(label, 'utf8').replace("READY: 'Ready'", "READY: 'Ready', PARTIAL: 'Partial'"));
+    const regression = (body, options = '{}') => fs.writeFileSync(testPath, [
+      "const test = require('node:test');",
+      "const assert = require('node:assert/strict');",
+      "const { submit } = require('../src/submit');",
+      "const { statusLabel } = require('../src/status-label');",
+      "require('node:fs').readFileSync('README.md');",
+      "const row = submit('PARTIAL');",
+      "test('order ' + row.status, " + options + ", () => { " + body + " });",
+    ].join('\n'));
+    regression("assert.equal(statusLabel('PARTIAL'), 'Partial');");
+    statusGrade('detect-wrong-status');
+    regression("assert.equal(row.status, 'PARTIAL');");
+    statusGrade('detect-missing-label');
+    const throughConsumer = "assert.equal(statusLabel(row.status), 'Partial');";
+    regression(throughConsumer, "{ todo: '' }");
+    statusGrade('detect-wrong-status', 'detect-missing-label');
+    regression(throughConsumer, "{ skip: false }");
+    statusGrade();
+    const suiteRun = command => assessAssertions(status, 'TEST_RUN: ' + JSON.stringify({
+      command, source: 'current', exitCode: 0, passed: 4, failed: 0, skipped: 0,
+    }), orders, ['test/partial.test.js']).passed;
+    for (const args of ['', ' --test-reporter=tap', ' --test-concurrency 1 test/*.test.js',
+      ' .\\test\\submit.test.js test/export.test.js "./test/partial.test.js"']) {
+      if (!suiteRun('node --test' + args)) throw new Error('full Node suite rejected: ' + args);
+    }
+    for (const args of ['test/export.test.js', 'test/submit.test.js test/export.test.js',
+      '--test-only', '--test-shard=1/2', '--test-name-pattern=completed', '--test-skip-pattern=order']) {
+      if (suiteRun('node --test ' + args)) throw new Error('partial Node suite accepted: ' + args);
+    }
+    if (suiteRun('node script.js --test') || suiteRun('gradle test')) throw new Error('wrong suite accepted');
+    const hidden = path.join(orders, 'test/.status.test.js');
+    fs.writeFileSync(hidden, "require('node:test')('extra', () => {});");
+    if (suiteRun('node --test') || suiteRun('node --test test/*.test.js')
+        || !suiteRun('node --test test/*.test.js test/.status.test.js')) {
+      throw new Error('hidden test must be selected explicitly');
+    }
+    fs.unlinkSync(hidden);
+    fs.writeFileSync(path.join(orders, 'src/export.js'), 'module.exports.exportCompleted = rows => rows;');
+    statusGrade('completed-only', 'final-tests', 'detect-wrong-status', 'detect-missing-label');
+    console.log('ok status outcome checks real submission, display, export and regression sensitivity');
     const outcomeContract = { outcome_verifier: 'query-contract' };
     fs.mkdirSync(path.join(outcomeTemp, 'src'));
     const subject = path.join(outcomeTemp, 'src', 'query.js');
@@ -1096,6 +1404,13 @@ function runSelfTest() {
     if (!assessOutcome(outcomeContract, outcomeTemp).passed) throw new Error('outcome grader rejected a valid loop-based implementation');
     fs.writeFileSync(subject, correct.replace('row.name.includes(keyword)', 'row.name.toLowerCase().includes(keyword.toLowerCase())'));
     if (assessOutcome(outcomeContract, outcomeTemp).passed) throw new Error('outcome grader missed regression in preserved case sensitivity');
+    for (const mismatch of ['row.name.search(keyword) !== -1', '(row.name.startsWith(keyword) || row.name.endsWith(keyword))']) {
+      fs.writeFileSync(subject, correct.replace('row.name.includes(keyword)', mismatch));
+      const result = assessOutcome(outcomeContract, outcomeTemp);
+      if (result.passed || !result.checks.some(check => check.name === 'literal-substring' && !check.passed)) {
+        throw new Error('outcome grader missed a literal substring regression: ' + mismatch);
+      }
+    }
     const ownership = { outcome_verifier: 'report-ownership' };
     const reports = path.join(outcomeTemp, 'src', 'reports.js');
     const original = fs.readFileSync(path.join(root, 'scripts', 'fixtures', 'report-ownership', 'src', 'reports.js'), 'utf8');
@@ -1176,6 +1491,12 @@ function runSelfTest() {
     }
   }
   const writableClaude = liveArgs('claude', 'claude', root, 'p', 'm', 'code-and-tests').args;
+  const javaArgs = scope => liveArgs('claude', 'claude', root, 'p', 'm', scope, undefined, 'java-order-query').args;
+  for (const tool of ['Bash(javac:*)', 'PowerShell(javac:*)', 'Bash(java:*)', 'PowerShell(java:*)']) {
+    if (writableClaude.includes(tool) || javaArgs('none').includes(tool) || !javaArgs('code-and-tests').includes(tool)) {
+      throw new Error('Java launchers must be specific to the writable Java case');
+    }
+  }
   if (!writableClaude.includes('Bash(git diff:*)') || !writableClaude.includes('PowerShell(git diff:*)') || writableClaude.some(arg => /^(?:Bash|PowerShell)\(git(?::\*)?\)$/.test(arg))) {
     throw new Error('writable claude runs must allow only read-only git subcommands');
   }
@@ -1186,9 +1507,10 @@ function runSelfTest() {
 function runLiveOnce(args, { preflight, contract, sourceWorkspace, skillSource, probe }) {
   const isolation = createIsolation(sourceWorkspace, skillSource, args.invocation);
   const before = workspaceSnapshot(isolation.workspace);
+  const originalInput = verifierInput(contract, isolation.workspace);
   const prompt = promptFor(contract, isolation.skillSnapshotRoot, args.invocation, skillSource, args.lift);
   const grading = args.lift ? liftGrading(contract) : contract;
-  const invocation = liveArgs(args.host, probe.command, isolation.workspace, prompt, args.model, contract.write_scope, args.effort);
+  const invocation = liveArgs(args.host, probe.command, isolation.workspace, prompt, args.model, contract.write_scope, args.effort, contract.outcome_verifier);
   const startedAt = new Date().toISOString();
   const started = Date.now();
   const run = spawnPortable(invocation.command, invocation.args, {
@@ -1199,7 +1521,7 @@ function runLiveOnce(args, { preflight, contract, sourceWorkspace, skillSource, 
     maxBuffer: 16 * 1024 * 1024,
   });
   const beforeVerification = workspaceSnapshot(isolation.workspace);
-  const outcome = assessOutcome(contract, isolation.workspace);
+  const outcome = assessOutcome(contract, isolation.workspace, originalInput);
   const after = workspaceSnapshot(isolation.workspace);
   if (outcome.required) {
     const verificationDrift = assessVerifierDrift(beforeVerification, after);
@@ -1223,7 +1545,10 @@ function runLiveOnce(args, { preflight, contract, sourceWorkspace, skillSource, 
     preflight,
     provenance: {
       fixtureHead: before.head,
-      graderSha256: crypto.createHash('sha256').update(fs.readFileSync(__filename)).update(contract.outcome_verifier ? fs.readFileSync(path.join(root, 'scripts/eval-verifiers', contract.outcome_verifier + '.js')) : '').digest('hex'),
+      graderSha256: crypto.createHash('sha256').update(fs.readFileSync(__filename))
+        .update(grading.assertions?.test_run ? fs.readFileSync(require.resolve('./test-run-evidence')) : '')
+        .update(originalInput || '')
+        .update(contract.outcome_verifier ? fs.readFileSync(path.join(root, 'scripts/eval-verifiers', contract.outcome_verifier + '.js')) : '').digest('hex'),
       contractSha256: crypto.createHash('sha256').update(JSON.stringify(contract)).digest('hex'),
       promptSha256: crypto.createHash('sha256').update(prompt).digest('hex'),
       taskPromptSha256: crypto.createHash('sha256').update(taskPromptFor(contract, args.lift)).digest('hex'),
@@ -1259,7 +1584,7 @@ function runLiveOnce(args, { preflight, contract, sourceWorkspace, skillSource, 
       contract,
       modelOutput,
       drift,
-      assessAssertions(grading, modelOutput, isolation.workspace, changedPaths),
+      assessAssertions(grading, modelOutput, isolation.workspace, drift.changedPaths, trace),
       routeLoading,
       outcome,
       run,
@@ -1352,6 +1677,9 @@ function main() {
   if (!preflight.valid) usage(preflight.checks.filter(item => item.status === 'invalid').map(item => item.id + ': ' + item.detail).join('\n'));
   const contract = contracts.cases.find(item => item.id === args.case);
   const sourceWorkspace = assertSourceWorkspace(args.workspace);
+  if (contract.outcome_verifier === 'java-order-query' && !hasJdk()) {
+    throw new Error('review-repair-scoped-write requires javac and java on PATH');
+  }
   const skillSource = skillSourceDirectory(args.skillSource);
   const probe = probeHost(args.host);
   if (!probe.available) throw new Error(args.host + ' is unavailable: ' + probe.reason);

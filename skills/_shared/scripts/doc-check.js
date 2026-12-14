@@ -21,13 +21,21 @@ const LINE_SPEC = '\\d+(?:-\\d+)?(?:\\s*[,，、]\\s*\\d+(?:-\\d+)?)*';
 const PATH_RE = new RegExp(`^((?:\\.{1,2}/)?[\\w@.\\-\\u4e00-\\u9fa5]+(?:/[\\w@.\\-\\u4e00-\\u9fa5]+)*\\.(?:${SOURCE_EXT}))(?::(${LINE_SPEC}))?$`, 'i');
 // A file followed by a line marker that PATH_RE rejects (`A.java#L12`, `A.java:L12`) is a claim this tool did not check.
 const LINE_CLAIM_RE = new RegExp(`\\.(?:${SOURCE_EXT})(?::L?|#L?)\\d`, 'i');
+const LINK_EXT = new RegExp(`\\.(?:${SOURCE_EXT})$`, 'i');
 
 function findRoot(start) {
   let current = path.resolve(start);
+  let workRoot;
   while (true) {
     if (fs.existsSync(path.join(current, '.git')) || fs.existsSync(path.join(current, '.svn'))) return current;
     const parent = path.dirname(current);
-    if (parent === current) return path.resolve(start);
+    if (parent === current) return workRoot || path.resolve(start);
+    // A source export can have managed docs/work/<key>/ material without VCS metadata.
+    if (!workRoot && path.basename(parent).toLowerCase() === 'work' && path.basename(path.dirname(parent)).toLowerCase() === 'docs') {
+      const root = path.resolve(parent, '..', '..');
+      const base = path.join(root, 'docs', 'work');
+      if (base === parent || (fs.existsSync(base) && fs.realpathSync.native(base) === fs.realpathSync.native(parent))) workRoot = root;
+    }
     current = parent;
   }
 }
@@ -45,20 +53,31 @@ function collectRefs(text) {
   const lines = body.split(/\r?\n/);
   lines.forEach((line, index) => {
     const candidates = [];
-    for (const match of line.matchAll(/`([^`\n]+)`/g)) candidates.push(match[1].trim());
-    for (const match of line.matchAll(/\]\(([^)\s]+)\)/g)) candidates.push(match[1].split('#')[0].trim());
-    for (const raw of candidates) {
+    for (const match of line.matchAll(/`([^`\n]+)`/g)) candidates.push({ raw: match[1].trim(), linked: false });
+    for (const match of line.matchAll(/\]\(([^)\s]+)\)/g)) candidates.push({ raw: match[1].split('#')[0].trim(), linked: true });
+    for (const { raw, linked } of candidates) {
       if (!raw || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || /[*?<>{}|$]/.test(raw)) continue;
+      // Work indexes percent-encode path components, including spaces, # and parentheses.
+      if (linked && LINK_EXT.test(raw) && !/^[/\\]|:/.test(raw)) {
+        try {
+          const parts = raw.replace(/\\/g, '/').split('/').map(decodeURIComponent);
+          if (parts.some(part => /[/:\\\x00-\x1f]/.test(part))) throw new Error('invalid link segment');
+          refs.push({ raw, linked, docLine: index + 1, file: parts.join('/'), ranges: [] });
+        } catch {
+          unparsed.push({ raw, docLine: index + 1 });
+        }
+        continue;
+      }
       // Windows-style separators name the same repository path.
       const match = raw.replace(/\\/g, '/').match(PATH_RE);
       if (!match) {
         if (LINE_CLAIM_RE.test(raw) || UNKNOWN_EXT_LINE_RE.test(raw.replace(/\\/g, '/'))) unparsed.push({ raw, docLine: index + 1 });
         continue;
       }
-      // A bare file name without a directory or line is a generic mention, not a locatable claim.
-      if (!match[1].includes('/') && !match[2]) continue;
+      // A Markdown link names a concrete sibling, even when it has no directory part.
+      if (!linked && !match[1].includes('/') && !match[2]) continue;
       const ranges = match[2] ? match[2].split(/\s*[,，、]\s*/).map((part) => part.split('-').map(Number)) : [];
-      refs.push({ raw, docLine: index + 1, file: match[1], ranges });
+      refs.push({ raw, linked, docLine: index + 1, file: match[1], ranges });
     }
   });
   return { refs, unparsed };
@@ -72,9 +91,11 @@ function checkRefs(docPath, root) {
   const seen = new Set();
   const { refs, unparsed } = collectRefs(text);
   for (const ref of refs) {
-    if (seen.has(ref.raw)) continue;
-    seen.add(ref.raw);
-    const candidates = [path.resolve(root, ref.file), path.resolve(docDir, ref.file)];
+    const key = (ref.linked ? 'link:' : 'code:') + ref.raw;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const candidates = ref.linked ? [path.resolve(docDir, ref.file)]
+      : [path.resolve(root, ref.file), path.resolve(docDir, ref.file)];
     const found = candidates.find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
     if (!found) {
       problems.push(`MISSING ${ref.raw} (doc line ${ref.docLine})`);
@@ -227,9 +248,24 @@ function selfTest() {
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-check-'));
   try {
-    fs.mkdirSync(path.join(dir, '.git'));
     fs.mkdirSync(path.join(dir, 'src'));
     fs.writeFileSync(path.join(dir, 'src', 'App.java'), 'a\nb\nc\n');
+    const work = path.join(dir, 'docs', 'work', 'T-1');
+    const analysis = path.join(work, 'analysis');
+    fs.mkdirSync(analysis, { recursive: true });
+    assert(findRoot(analysis) === dir && findRoot(work) === dir, 'work documents in a source export need the project root');
+    const alias = path.join(dir, 'Docs', 'Work', 'T-1');
+    if (fs.existsSync(alias)) assert(findRoot(alias) === dir, 'work root must accept the actual filesystem spelling');
+    assert(findRoot(path.dirname(work)) === path.dirname(work), 'a work parent is not a work item');
+    const home = path.join(work, 'README.md');
+    fs.writeFileSync(path.join(work, 'requirements.md'), '需求');
+    fs.writeFileSync(path.join(dir, 'missing.md'), 'wrong directory');
+    fs.writeFileSync(home, '`src/App.java:2` [材料](requirements.md) [缺失](missing.md) `mention.md`');
+    const links = checkRefs(home, findRoot(work));
+    assert(links.ok === 2 && links.problems.length === 1 && links.problems[0].startsWith('MISSING missing.md'),
+      'sibling links must resolve beside the document: ' + JSON.stringify(links));
+    fs.mkdirSync(path.join(dir, '.git'));
+    assert(findRoot(path.join(work, 'nested', 'docs', 'work', 'T-2')) === dir, 'VCS root must win over inferred work root');
     const doc = path.join(dir, 'plan.md');
     fs.writeFileSync(doc, '见 `src/App.java:2`、`src/App.java:3`、`src/App.java:4`、`src/App.java:9`、`src/Missing.java` 与 [链接](src/App.java)。\n```\n`src/Ignored.java`\n```\n`https://x.io/a.java` `src/*.java`\n');
     const result = checkRefs(doc, findRoot(dir));

@@ -59,10 +59,7 @@ assert(context.activateKey({ key: 'Escape', preventDefault() { prevented++; } })
 assert(prevented === 2, 'keyboard activation should prevent default only for Enter and Space');
 
 function assert(ok, message) {
-  if (!ok) {
-    console.error('x ' + message);
-    process.exit(1);
-  }
+  if (!ok) throw new Error(message);
 }
 
 assert(context.methodClass('GET" onclick="alert(1)') === 'm-GETONCLICKALERT', 'API method class must keep only letters');
@@ -443,6 +440,105 @@ try {
   };
   const invokeBoard = (directory, arg, extra = []) => spawnSync(process.execPath,
     [...extra, path.join(directory, 'board-add.js'), arg], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  // Reproduce a non-writable backup, then interrupt only the final catalog replacement.
+  const rollback = createBoard('rollback');
+  const rollbackInput = path.join(rollback, 'review.json');
+  const rollbackData = path.join(rollback, 'data/changes.js');
+  const rollbackDetails = path.join(rollback, 'data/details');
+  const rejectCatalog = path.join(temp, 'reject-catalog.cjs');
+  fs.writeFileSync(rejectCatalog, [
+    "const fs = require('node:fs'), path = require('node:path'), rename = fs.renameSync;",
+    "fs.renameSync = (from, to) => {",
+    "  if (path.basename(to) === 'changes.js') throw Error('simulated catalog failure');",
+    "  return rename(from, to);",
+    "};",
+  ].join('\n'));
+  const rollbackSnapshot = () => [rollbackData, rollbackData + '.bak', ...fs.readdirSync(rollbackDetails).sort()
+    .map(name => path.join(rollbackDetails, name))].map(file => file + ':' + fs.readFileSync(file, 'base64')).join('\n');
+  fs.writeFileSync(rollbackInput, JSON.stringify({ entry: { title: 'plan', docPath: 'docs/base.md', background: 'original' } }));
+  assert(invokeBoard(rollback, rollbackInput).status === 0, 'rollback seed should publish');
+  const snapshot = rollbackSnapshot();
+  if (process.platform === 'win32') {
+    const busy = path.join(temp, 'busy-catalog.cjs');
+    const busySeed = path.join(temp, 'busy-input.json');
+    const busyBoard = createBoard('busy');
+    const input = JSON.stringify({ entry: { title: 'retry', docPath: 'docs/retry.md' } });
+    for (const scenario of ['persistent', 'concurrent', 'transient']) {
+      fs.writeFileSync(busySeed, input);
+      fs.writeFileSync(busy, [
+        "const fs = require('node:fs'), path = require('node:path'), rename = fs.renameSync;",
+        "let attempts = 0;",
+        "fs.renameSync = (from, to) => {",
+        "  if (path.basename(to) === 'changes.js' && ++attempts <= " + (scenario === 'persistent' ? 99 : 1) + ") {",
+        scenario === 'concurrent' ? "    fs.appendFileSync(to, '// external edit');" : "",
+        "    throw Object.assign(new Error('catalog busy'), { code: 'EPERM' });",
+        "  }",
+        "  return rename(from, to);",
+        "};",
+      ].join('\n'));
+      const data = path.join(busyBoard, 'data/changes.js');
+      const before = fs.readFileSync(data);
+      const attempt = invokeBoard(busyBoard, busySeed, ['--require', busy]);
+      if (scenario === 'transient') {
+        assert(attempt.status === 0 && fs.readFileSync(data, 'utf8').includes('docs/retry.md'),
+          'a single transient Windows rename error should recover: ' + attempt.stderr);
+      } else if (scenario === 'concurrent') {
+        assert(attempt.status !== 0 && attempt.stderr.includes('BOARD_WRITE_CONFLICT') && fs.existsSync(busySeed)
+          && fs.readFileSync(data, 'utf8') === before.toString() + '// external edit',
+          'a retry must preserve concurrent changes');
+      } else {
+        assert(attempt.status !== 0 && attempt.stderr.includes('catalog busy') && fs.readFileSync(data).equals(before)
+          && fs.existsSync(busySeed), 'persistent Windows rename failure must preserve the catalog and input');
+      }
+      assert(!fs.existsSync(data + '.lock') && !fs.readdirSync(path.dirname(data)).some(f => f.endsWith('.tmp')),
+        'catalog retry must release the lock and remove temporary files');
+    }
+  }
+  fs.renameSync(rollbackData + '.bak', rollbackData + '.saved');
+  fs.mkdirSync(rollbackData + '.bak');
+  fs.writeFileSync(rollbackInput, JSON.stringify({
+    requireExisting: true, entry: { sourceDocPath: 'docs/base.md' }, detail: { background: 'new narrative' },
+  }));
+  assert(invokeBoard(rollback, rollbackInput).status !== 0, 'unwritable backup must block publication');
+  fs.rmdirSync(rollbackData + '.bak');
+  fs.renameSync(rollbackData + '.saved', rollbackData + '.bak');
+  assert(rollbackSnapshot() === snapshot, 'backup failure must not change detail');
+  for (const action of ['update', 'append']) {
+    if (action === 'append') fs.writeFileSync(rollbackInput, JSON.stringify({ entry: { title: 'second', docPath: 'docs/second.md' } }));
+    const run = invokeBoard(rollback, rollbackInput, ['--require', rejectCatalog]);
+    assert(run.status !== 0 && run.stderr.includes('simulated catalog failure'), 'catalog failure must reach the caller');
+    assert(rollbackSnapshot() === snapshot && fs.existsSync(rollbackInput) && !fs.existsSync(rollbackData + '.lock'),
+      action + ' failure must restore prior data, release lock and retain input');
+  }
+  const migrationBoard = createBoard('rollback-migration');
+  const migrationData = path.join(migrationBoard, 'data/changes.js');
+  fs.writeFileSync(migrationData, beforeMigration);
+  const migrationFailure = invokeBoard(migrationBoard, '--migrate', ['--require', rejectCatalog]);
+  assert(migrationFailure.stderr.includes('simulated catalog failure') && fs.readFileSync(migrationData, 'utf8') === beforeMigration
+    && !fs.existsSync(migrationData + '.bak') && !fs.readdirSync(path.join(migrationBoard, 'data/details')).length,
+    'failed migration should leave neither a partial backup nor orphan details');
+  assert(invokeBoard(migrationBoard, '--migrate').status === 0, 'failed migration can be retried');
+  // A Windows file handle can prevent unlink after the catalog is already committed.
+  const rejectUnlock = path.join(temp, 'reject-unlock.cjs');
+  fs.writeFileSync(rejectUnlock, [
+    "const fs = require('node:fs'), unlink = fs.unlinkSync;",
+    "fs.unlinkSync = file => {",
+    "  if (file.endsWith('changes.js.lock')) throw Error('simulated busy lock');",
+    "  return unlink(file);",
+    "};",
+  ].join('\n'));
+  const busyLock = ['--require', rejectUnlock];
+  const failedWrite = invokeBoard(rollback, rollbackInput, [...busyLock, '--require', rejectCatalog]);
+  assert(failedWrite.status !== 0 && failedWrite.stderr.includes('simulated catalog failure')
+    && failedWrite.stderr.includes('BOARD_WRITE_LOCK_CLEANUP_FAILED') && rollbackSnapshot() === snapshot,
+    'lock cleanup failure must preserve the original write error and rollback');
+  assert(invokeBoard(rollback, '--unlock-stale').status === 0, 'failed writer lock can be recovered');
+  const committed = invokeBoard(rollback, rollbackInput, busyLock);
+  assert(committed.status === 0 && committed.stderr.includes('BOARD_WRITE_LOCK_CLEANUP_FAILED')
+    && fs.existsSync(rollbackData + '.lock') && fs.readFileSync(rollbackData, 'utf8').includes('docs/second.md')
+    && fs.readdirSync(rollbackDetails).length === 2, 'a committed write with a busy lock must not signal a failed publish');
+  assert(invokeBoard(rollback, '--unlock-stale').status === 0 && !fs.existsSync(rollbackData + '.lock'),
+    'successful writer lock can be recovered without republishing');
   // Publishing accepts entry narratives alongside an explicit (possibly empty) detail.
   const publishBoard = createBoard('publish-contract');
   const publishInput = path.join(publishBoard, 'entry.json');
@@ -629,6 +725,59 @@ try {
   const bugDetailPath = path.join(reviewBoard, reviewRecords()[1].detailPath);
   const bugDetailBefore = fs.readFileSync(bugDetailPath, 'utf8');
   const reviewEvent = { delivery: { review: { events: [{ eventId: 'loop:1', findings: [{ id: 'IM-1' }] }] } } };
+  const boardLookup = (file, ...args) => spawnSync(process.execPath,
+    [path.join(ROOT, 'skills/_shared/scripts/workflow-fs.js'), 'lookup-delivery', file, ...args],
+    { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+  const lookupResult = (file, ...args) => {
+    const result = boardLookup(file, ...args);
+    assert(result.status === 0, 'lookup failed: ' + result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const planId = reviewRecords()[0].deliveryId;
+  for (const [args, expected] of [
+    [['--id', planId], 'matched'],
+    [['--path', 'docs/plan.md'], 'matched'],
+    [['--path', 'docs/plan.md', '--id', planId], 'matched'],
+    [['--id', planId.slice(0, -1)], 'missing'],
+    [['--path', 'plan.md'], 'missing'],
+    [['--path', 'docs/bugs/incident.md'], 'missing'],
+  ]) {
+    const result = lookupResult(reviewData, ...args);
+    assert(result.status === expected && (expected !== 'matched' || result.deliveryId === planId && result.docPath === 'docs/plan.md'),
+      'review lookup must use only exact delivery fields: ' + args);
+  }
+  const blankDir = path.join(temp, 'no-board');
+  assert(lookupResult(path.join(blankDir, 'changes.js'), '--id', planId).status === 'missing'
+    && !fs.existsSync(blankDir), 'lookup must not initialize a missing board');
+  const sampleCatalog = path.join(temp, 'lookup-only.js');
+  const sample = rows => fs.writeFileSync(sampleCatalog, 'const htmlChangelog=[{"desc":"docs/log.md"}];\nconst changes = ' + JSON.stringify(rows) + ';');
+  sample([{ docPath: 'docs/旧 版.md', title: 'DLV-DESCRIPTION' }, ...['reading', 'biz', 'bug'].map(kind =>
+    ({ kind, deliveryId: 'DLV-OTHER', docPath: 'docs/other.md' }))]);
+  assert(lookupResult(sampleCatalog, '--path', 'docs/旧 版.md').status === 'matched', 'legacy plan paths must remain usable without a deliveryId');
+  for (const args of [['--path', 'docs/log.md'], ['--id', 'DLV-DESCRIPTION'], ['--id', 'DLV-OTHER']]) {
+    assert(lookupResult(sampleCatalog, ...args).status === 'missing', 'unrelated text or kind should not match');
+  }
+  sample([{ deliveryId: 'DLV-X' }, { deliveryId: 'DLV-X' }]);
+  assert(boardLookup(sampleCatalog, '--id', 'DLV-X').stderr.includes('BOARD_TARGET_CONFLICT'), 'duplicate ID must be ambiguous');
+  sample([{ deliveryId: 'DLV-X', docPath: 'docs/shared.md' }, { deliveryId: 'DLV-Y', docPath: 'docs/shared.md' }]);
+  assert(boardLookup(sampleCatalog, '--id', 'DLV-X').stderr.includes('BOARD_TARGET_CONFLICT'),
+    'a unique id must not return a path which is ambiguous at publication time');
+  sample([{ deliveryId: 42, docPath: 'docs/invalid.md' }]);
+  assert(boardLookup(sampleCatalog, '--path', 'docs/invalid.md').stderr.includes('BOARD_CATALOG_INVALID'),
+    'lookup cannot return an invalid id to its caller');
+  fs.writeFileSync(sampleCatalog, 'const changes = [{ deliveryId: "DLV-X" }]; throw Error("fixture");');
+  assert(boardLookup(sampleCatalog, '--id', 'DLV-X').stderr.includes('BOARD_CATALOG_INVALID'), 'non-data catalogs cannot establish a match');
+  fs.writeFileSync(sampleCatalog, 'throw Error("fixture"); const htmlChangelog=[]; const changes=[{"deliveryId":"DLV-X"}];');
+  assert(boardLookup(sampleCatalog, '--id', 'DLV-X').stderr.includes('BOARD_CATALOG_INVALID'), 'unexpected executable prefix cannot establish a match');
+  const codeSnippet = '关于 "]; const changes = [" 的修订';
+  fs.writeFileSync(sampleCatalog, 'const htmlChangelog=' + JSON.stringify([{ desc: codeSnippet }]) +
+    ';\nconst changes=' + JSON.stringify([{ deliveryId: 'DLV-X', summary: codeSnippet }]) + ';');
+  assert(lookupResult(sampleCatalog, '--id', 'DLV-X').status === 'matched', 'embedded code in a quoted string cannot split a catalog');
+  for (const args of [[], ['--id', ''], ['--id', 'A', '--id', 'B'], ['--title', 'A']]) {
+    assert(boardLookup(reviewData, ...args).status !== 0, 'invalid lookup arguments should fail: ' + args);
+  }
+  assert(!fs.existsSync(reviewData + '.lock') && fs.readFileSync(reviewData, 'utf8') === beforeOrphan,
+    'lookups must not modify the catalog or take a write lock');
   for (const [target, why] of [
     [{ title: 'typo', sourceDocPath: 'docs/plna.md', currentGate: 'review' }, 'unmatched source plan'],
     [{ title: 'bug target', sourceDocPath: 'docs/bugs/incident.md', currentGate: 'review' }, 'bug entry is not a delivery dossier'],
@@ -649,6 +798,32 @@ try {
   assert(reviewPublish({ requireExisting: true, entry: { sourceDocPath: 'docs/plan.md', summary: 'review closed the export finding.' } }).status === 0, 'explicit summary update should publish');
   records = reviewRecords();
   assert(records[0].summary === 'review closed the export finding.', 'an explicit summary must still take effect');
+  // A plan can move while a reviewer holds its old path. Re-resolve only the
+  // explicit identifiers under the write lock, never a hash of a stale path.
+  assert(reviewPublish({ entry: { deliveryId: planId, docPath: 'docs/moved.md' } }).status === 0, 'plan rename should still work');
+  assert(reviewPublish({ entry: { title: 'second', docPath: 'docs/b.md' } }).status === 0, 'second plan fixture should publish');
+  const readReviewFiles = () => [reviewData, reviewData + '.bak', ...reviewRecords().map(row => path.join(reviewBoard, row.detailPath))]
+    .map(file => fs.readFileSync(file, 'utf8')).join('\0');
+  const movedSnapshot = readReviewFiles();
+  for (const [entry, code] of [
+    [{ sourceDocPath: 'docs/plan.md' }, 'BOARD_TARGET_NOT_FOUND'],
+    [{ deliveryId: planId, sourceDocPath: 'docs/b.md' }, 'BOARD_TARGET_CONFLICT'],
+    [{ deliveryId: 'DLV-INVALID', docPath: 'docs/b.md' }, 'BOARD_TARGET_CONFLICT'],
+    [{ sourceDocPath: 'docs/moved.md', docPath: 'docs/b.md' }, 'BOARD_TARGET_CONFLICT'],
+    [{ deliveryId: planId, sourceDocPath: 'docs/plan.md' }, 'BOARD_TARGET_CONFLICT'],
+    [{ deliveryId: '', docPath: 'docs/b.md' }, 'BOARD_USAGE_ERROR'],
+  ]) {
+    const result = reviewPublish({ requireExisting: true, entry, detail: reviewEvent });
+    assert(result.status !== 0 && result.stderr.includes(code), 'unsafe review target accepted: ' + JSON.stringify(entry));
+    assert(readReviewFiles() === movedSnapshot && !fs.existsSync(reviewData + '.lock'), 'rejected write changed catalog, backup, details or lock');
+  }
+  assert(lookupResult(reviewData, '--path', 'docs/plan.md').status === 'missing', 'stale plan path generated a false match');
+  assert(boardLookup(reviewData, '--id', planId, '--path', 'docs/b.md').stderr.includes('BOARD_TARGET_CONFLICT'),
+    'lookup must catch conflicting references before publication');
+  const matched = lookupResult(reviewData, '--id', planId, '--path', 'docs/moved.md');
+  assert(matched.status === 'matched' && reviewPublish({ requireExisting: true, entry: {
+    deliveryId: matched.deliveryId, sourceDocPath: matched.docPath, reviewState: 'verified',
+  } }).status === 0 && reviewRecords()[0].reviewState === 'verified', 'consistent identity must update only the intended plan');
 
   // Outside an installed skill tree, the maintained shared root must win over stale legacy host copies.
   const bootstrapHome = path.join(temp, 'bootstrap-home');

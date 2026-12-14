@@ -40,6 +40,53 @@ function skillRoots() {
   ].filter(Boolean);
 }
 
+const LOOKUP_USAGE = 'lookup-delivery <changes.js> [--id <deliveryId>] [--path <docPath>]';
+function lookupDelivery([file, ...args]) {
+  if (!file || !args.length || args.length % 2) fail(LOOKUP_USAGE);
+  const entry = {};
+  for (let i = 0; i < args.length; i += 2) {
+    const key = args[i] === '--id' ? 'deliveryId' : args[i] === '--path' ? 'sourceDocPath' : null;
+    if (!key || key in entry || !args[i + 1].trim()) fail(LOOKUP_USAGE);
+    entry[key] = args[i + 1];
+  }
+  // Parse only the JSON array emitted by the board writer, never run project code.
+  let raw;
+  try {
+    if (!fs.lstatSync(file).isFile()) fail('BOARD_CATALOG_INVALID: expected a regular catalog file');
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return { status: 'missing' };
+    throw error;
+  }
+  let data = raw.replace(/^\uFEFF/, '').replace(/(^|\n)[ \t]*\/\/[^\r\n]*/g, '$1').trim();
+  const parseArray = text => {
+    const value = JSON.parse(text.replace(/,\s*\]$/, ']'));
+    if (!Array.isArray(value)) throw new Error('expected an array');
+    return value;
+  };
+  let rows;
+  try {
+    const header = /^const\s+htmlChangelog\s*=\s*/.exec(data);
+    if (header) {
+      // Ignore semicolons and declarations quoted inside a changelog description.
+      for (const token of data.matchAll(/"(?:\\.|[^"\\])*"|;/g)) {
+        if (token[0] !== ';') continue;
+        parseArray(data.slice(header[0].length, token.index).trim());
+        data = data.slice(token.index + 1).trim();
+        break;
+      }
+    }
+    const declaration = /^const\s+changes\s*=\s*(\[[\s\S]*\])\s*;?$/.exec(data);
+    if (declaration) rows = parseArray(declaration[1]);
+  } catch { /* Non-JSON legacy catalogs need explicit inspection. */ }
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+    fail('BOARD_CATALOG_INVALID: expected a generated changes array');
+  }
+  const { reviewTarget } = require('../../yan-dev-doc/assets/board/board-add.js');
+  const row = rows[reviewTarget(rows, entry)];
+  return row ? { status: 'matched', deliveryId: row.deliveryId, docPath: row.docPath } : { status: 'missing' };
+}
+
 const USAGE = [
   'usage: node workflow-fs.js <command> [args]',
   '  prepare-date-dir <base-directory>      create <base>/<today> and print it',
@@ -52,6 +99,7 @@ const USAGE = [
   '  ensure-dir <directory>                 create the directory and print it',
   '  detect-vcs [start-directory]           print {"type":"git|svn|none","root":...}',
   '  resolve-skill-file <skill> <rel-path>  print the installed absolute path',
+  '  ' + LOOKUP_USAGE + '  find an existing delivery without writing',
   '  contains <file> <text>                 print YES | NO',
 ].join('\n');
 
@@ -123,6 +171,9 @@ if (command === 'help' || command === '--help' || command === '-h') {
     }
   }
   fail(`skill file not found: ${args[0]}/${args[1]}`);
+} else if (command === 'lookup-delivery') {
+  try { process.stdout.write(JSON.stringify(lookupDelivery(args)) + '\n'); }
+  catch (error) { fail(error.message); }
 } else if (command === 'contains') {
   if (args.length !== 2 || !args[0]) fail('usage: contains <file> <text>');
   if (!fs.existsSync(args[0])) fail(`file not found: ${args[0]}`);

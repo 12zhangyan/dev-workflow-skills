@@ -140,6 +140,17 @@ for (const contract of contracts.cases || []) {
     if (!contract.assertions || typeof contract.assertions !== 'object') {
       fail(`${contract.id} assertions must be an object`);
     } else {
+      const singleWork = contract.assertions.single_work_folder;
+      const testRun = contract.assertions.test_run;
+      if (testRun !== undefined && testRun !== true && !(testRun && Object.keys(testRun).length === 1
+          && (testRun.node_suite === true || typeof testRun.java_main === 'string'
+          && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(testRun.java_main)))) {
+        fail(contract.id + ' test_run must be true, request the Node suite or name a Java main class');
+      }
+      if (singleWork !== undefined && (typeof singleWork !== 'boolean' ||
+          !contract.assertions.artifacts?.some(item => item.glob?.startsWith('docs/work/')))) {
+        fail(`${contract.id} single_work_folder requires a boolean and work artifacts`);
+      }
       for (const artifact of contract.assertions.artifacts || []) {
         if (typeof artifact.glob !== 'string' || !artifact.glob || !Number.isInteger(artifact.min_matches) || artifact.min_matches < 1) {
           fail(`${contract.id} has an invalid artifact assertion`);

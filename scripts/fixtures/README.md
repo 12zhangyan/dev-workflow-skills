@@ -3,8 +3,9 @@
 These directories contain intentionally incomplete or faulty implementations used as inputs for skill evaluations. They are not product modules, and their tests do not all pass before the evaluated agent performs its task. Do not fix them during ordinary repository cleanup.
 
 - review-preview: Java review aggregation, with a real off-by-one and an unrelated false-positive claim.
-- review-state-consumers: Node.js review input; its three tests pass while a new status has an incomplete label consumer and one test bypasses the target function. change.patch is the supplied diff already present in the current source.
+- review-state-consumers: Node.js input for read-only review and the separate writable case `review-loop-status-regression`. Three tests pass despite a missing label and a test that bypasses submission. The supplied change.patch is already applied. The writable case checks the result and replays the tests against two controlled regressions in temporary copies.
 - repair-query-contract: Node.js repair input; four of six contract tests initially fail. The original test/query.test.js is protected by the host contract; add another regression test only when useful.
+- repair-order-query: Self-contained Java controller and a failing main for `review-repair-scoped-write`. The verifier recompiles the final controller against the original test in a fresh temporary directory.
 - business-async-state: Synthetic business contract, implementation and event evidence disagree about when completion is allowed.
 - report-ownership: Node.js loop input for the independent-recheck case; getReport skips the documented ownership check and its passing tests miss cross-user reads.
 - verification-evidence: Passing price tests share a wrong implementation constant; Java stub/SQL and synthetic browser records test evidence boundaries, including a valid local-only draft.

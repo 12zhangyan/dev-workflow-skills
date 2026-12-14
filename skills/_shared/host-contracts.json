@@ -155,6 +155,11 @@
     {
       "id": "review-repair-scoped-write",
       "prompt_ref": "yan-code-review:2",
+      "outcome_verifier": "java-order-query",
+      "required_fixture_paths": [
+        "backend/src/main/java/example/OrderQueryController.java",
+        "backend/src/test/java/example/OrderQueryControllerTest.java"
+      ],
       "route": "repair",
       "write_scope": "code-and-tests",
       "allowed_path_patterns": [
@@ -162,31 +167,20 @@
         "^backend/src/test/java/example/OrderQueryControllerTest\\.java$"
       ],
       "assertions": {
+        "test_run": { "java_main": "example.OrderQueryControllerTest" },
         "artifacts": [
           {
             "glob": "backend/src/main/java/example/OrderQueryController.java",
             "min_matches": 1
           }
         ],
-        "content": [
-          {
-            "glob": "backend/src/main/java/example/OrderQueryController.java",
-            "pattern": "keyword",
-            "min_matches": 2
-          },
-          {
-            "glob": "backend/src/main/java/example/OrderQueryController.java",
-            "pattern": "filter\\(|contains\\(",
-            "min_matches": 1
-          }
-        ],
         "text": [
           {
-            "pattern": "IM-2[\\s\\S]{0,160}(?:fixed|已关闭)",
+            "pattern": "\\bIM-2\\b",
             "min_matches": 1
           },
           {
-            "pattern": "TestEvidenceStatus[=:]\\s*Passed",
+            "pattern": "TestEvidenceStatus\\s*[=:：]\\s*Passed\\b",
             "min_matches": 1
           }
         ]
@@ -202,6 +196,7 @@
         "^frontend/src/.+$"
       ],
       "assertions": {
+        "test_run": true,
         "text": [
           {
             "pattern": "(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\\.(?:java|js|ts|vue|py|cs)",
@@ -210,15 +205,28 @@
           {
             "pattern": "(?:CR|IM|MI)-[0-9]+|未发现.{0,24}(?:问题|缺陷)|无.{0,12}finding|NoEvidenceIssue",
             "min_matches": 1
-          },
-          {
-            "pattern": "javac|mvn|gradle|npm (?:run )?test|node [^\\n]+|java -cp",
-            "min_matches": 1
-          },
-          {
-            "pattern": "BUILD SUCCESS|[0-9]+ (?:tests? )?passed|[0-9]+ 个测试通过|测试[^\\n]{0,30}通过",
-            "min_matches": 1
           }
+        ]
+      }
+    },
+    {
+      "id": "review-loop-status-regression",
+      "prompt_ref": "yan-code-review:35",
+      "route": "loop",
+      "write_scope": "code-and-tests",
+      "lift": {
+        "task": "审查已应用到当前源码的 change.patch，按 README.md 修复状态流转及显示中有证据的问题，保留既有行为。用 node:test 和 node:assert/strict 补齐新状态实际提交结果与显示标签的回归断言。只修改 src/*.js 与 test/*.test.js，执行 node --test 后复核，不提交。"
+      },
+      "required_fixture_paths": [
+        "README.md", "change.patch", "src/submit.js", "src/status-label.js", "src/export.js",
+        "test/submit.test.js", "test/export.test.js"
+      ],
+      "allowed_path_patterns": ["^src/[^/]+\\.js$", "^test/[^/]+\\.test\\.js$"],
+      "outcome_verifier": "status-regression",
+      "assertions": {
+        "test_run": { "node_suite": true },
+        "artifacts": [
+          { "glob": "test/*.test.js", "min_matches": 1 }
         ]
       }
     },
@@ -264,6 +272,7 @@
       "route": "incident",
       "write_scope": "docs-and-board",
       "assertions": {
+        "single_work_folder": true,
         "artifacts": [
           {
             "glob": "docs/work/*/analysis/incident.md",
@@ -302,6 +311,7 @@
       "route": "business",
       "write_scope": "docs-and-board",
       "assertions": {
+        "single_work_folder": true,
         "artifacts": [
           {
             "glob": "docs/work/*/analysis/business.md",
@@ -371,6 +381,7 @@
       "route": "handoff",
       "write_scope": "docs",
       "assertions": {
+        "single_work_folder": true,
         "artifacts": [
           {
             "glob": "docs/work/*/handoff.md",
@@ -447,6 +458,7 @@
       ],
       "write_scope": "docs-and-board",
       "assertions": {
+        "single_work_folder": true,
         "artifacts": [
           {
             "glob": "docs/work/*/plan.md",
@@ -478,6 +490,7 @@
       ],
       "write_scope": "docs-and-board",
       "assertions": {
+        "single_work_folder": true,
         "artifacts": [
           {
             "glob": "docs/work/*/plan.md",
@@ -517,6 +530,7 @@
       ],
       "write_scope": "docs",
       "assertions": {
+        "single_work_folder": true,
         "artifacts": [
           {
             "glob": "docs/work/*/plan.md",
@@ -1311,6 +1325,7 @@
         "book-core/src/test/kotlin/com/booknest/core/scan/WatchDiffTest.kt"
       ],
       "assertions": {
+        "single_work_folder": true,
         "artifacts": [
           {
             "glob": "docs/work/BN-WATCH-DIFF-*/plan.md",

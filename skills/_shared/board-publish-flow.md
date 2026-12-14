@@ -38,7 +38,8 @@
 
    每次发布单独分配输入，不复用固定文件或仅按 deliveryId 命名；同一档案也可能同时更新。遇到 `BOARD_WRITE_LOCKED` 保留本次输入，待持锁者结束后用原文件重试，不删除他人的锁。遇到 `BOARD_WRITE_LOCK_STALE`（同一主机上的持有进程已退出，或锁超过 10 分钟）时运行 `node project-html/board-add.js --unlock-stale`，它只移除复核后仍失效的锁，再用原文件重试；不手工删除锁文件。
 
-   脚本失败时保留临时 JSON 和错误证据，报告 `BoardPublishBlocked`。成功时 `board-add.js` 自行删除本次分配的 `data/.entry-*/entry.json` 及其空目录；其他位置的输入文件不动，调用方也不另行删除。`data/changes.js.bak` 只保留上一次写入前的单份备份，每次成功写入都会替换。
+   脚本失败时保留临时 JSON 和错误证据，报告 `BoardPublishBlocked`。若出现 `BOARD_ROLLBACK_FAILED`，先核对列出的文件，避免重试覆盖外部改动。成功时 `board-add.js` 自行删除本次分配的 `data/.entry-*/entry.json` 及其空目录；其他位置的输入文件不动，调用方也不另行删除。`data/changes.js.bak` 只保留上一次写入前的单份备份，每次成功写入都会替换。
+   `BOARD_WRITE_LOCK_CLEANUP_FAILED` 单独报告锁清理问题。退出码为 0 时继续构建，不重发本次输入。
 3. 写入成功后运行 `node project-html/build.js`。只有明确需要单文件外发时才加 `--standalone "<docPath 或 slug>"`。构建失败报告 `BoardBuildBlocked`，不抹掉已成功写入的数据，也不宣称派生产物已生成。
 
 首次自动初始化 `project-html/` 时明确告知用户新建了看板及其路径；首次创建或新增文件时只报告实际文件和 VCS 状态；是否 add 由项目规则与用户授权决定，不建议目录级兜底，不代用户执行。
@@ -47,7 +48,9 @@
 
 Review 在稳定 `deliveryId` 或 `sourceDocPath` 匹配到已有档案、且当前协调者拥有发布职责时更新同一档案：repair/loop/package 默认同步，check 需用户明确要求记录生命周期，用户明确不要看板时跳过。内部 reviewer/repair 零发布，协调者至多汇总写入一次；身份缺失或档案不存在时不得创建孤立 Review 条目。
 
-Review 写入在包装对象顶层加 `"requireExisting": true`：脚本只更新已有交付档案（不匹配 `bug`/`reading`/`biz` 条目），找不到时以 `BOARD_TARGET_NOT_FOUND` 拒绝且不写入，调用方报告 `BoardPublishSkipped`（无匹配交付档案），不去掉该字段重试。
+沿用旧外壳时，先确认写入器能在持锁期间核对所有显式身份是否唯一且一致。缺少此能力时报告 `BoardPublishBlocked`，保留主任务结果。
+
+Review 写入在包装对象顶层加 `"requireExisting": true`，把查询返回的 `deliveryId`、`docPath` 分别放入 `entry.deliveryId`、`entry.sourceDocPath`，缺失的字段省略。脚本持锁重新匹配交付档案（排除 `bug`/`reading`/`biz`）。`BOARD_TARGET_NOT_FOUND` 时报告 `BoardPublishSkipped`，不去掉该字段重试。`BOARD_TARGET_CONFLICT` 表示身份有歧义或已变化，保留输入并报告 `BoardPublishBlocked`。
 
 Review entry 只需提供稳定身份、当前结论、有人类意义的摘要，以及有信息增益的 findings/验证/下一动作。保留 finding ID 和稳定 `eventId`；重跑更新同一事件。字段与状态按实际结果裁剪，不为填完整模板制造空数组或状态标签。
 

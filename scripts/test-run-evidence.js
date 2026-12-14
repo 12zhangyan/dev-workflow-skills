@@ -1,0 +1,156 @@
+#!/usr/bin/env node
+'use strict';
+
+// Eval-only. Normal skill responses do not need a machine-readable test receipt.
+const instruction = [
+  '本用例另需一行 TEST_RUN: 后接单行 JSON，记录对最终状态的一次目标测试，先前的失败在正文单列。',
+  '字段为 command（单独运行测试命令并原样填写，勿串接后续命令或包含凭据）、source（current 表示本轮实跑，另可填 previous、dry-run、not-run）、exitCode、passed、failed、skipped。',
+  '后三项为互斥的用例数，错误计入 failed。Java main 整组断言可按一个用例计。未知值填 null，不从构建成功推断。'
+].join('');
+
+// Compare only unambiguous summaries from one command. Never save the raw event output.
+function summary(output) {
+  const maven = [...output.matchAll(/Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+),\s*Skipped:\s*(\d+)(.*)/g)];
+  const totals = maven.filter(row => !row[5].trim());
+  if (maven.length === 1 || totals.length === 1) {
+    const [total, failures, errors, skipped] = (totals[0] || maven[0]).slice(1, 5).map(Number);
+    return { passed: total - failures - errors - skipped, failed: failures + errors, skipped };
+  }
+  const gradle = [...output.matchAll(/^(\d+) tests? completed(?:, (\d+) failed)?(?:, (\d+) skipped)?\s*$/gm)];
+  if (gradle.length === 1) {
+    const [total, failed, skipped] = gradle[0].slice(1).map(n => Number(n || 0));
+    return { passed: total - failed - skipped, failed, skipped };
+  }
+  const node = [...output.matchAll(/^(?:#|ℹ)\s+(pass|fail|cancelled|skipped|todo)\s+(\d+)\s*$/gm)];
+  const counts = Object.fromEntries(node.map(([, name, value]) => [name, Number(value)]));
+  if (node.length === 5 && Object.keys(counts).length === 5) {
+    return { passed: counts.pass, failed: counts.fail + counts.cancelled, skipped: counts.skipped + counts.todo };
+  }
+  return null;
+}
+
+function matchesCommand(event, command) {
+  // The host may wrap a standalone command. A shell prefix can change its working tree.
+  const normalized = event.trim().replace(/^(?:"[^"]*"|[^\s]+)\s+(?:-\w+\s+)*?(?:-lc|-c|-Command)\s+(['"])(.*)\1$/is,
+    (_, quote, inner) => quote === '"' ? inner.replace(/\\"/g, '"') : inner).trim();
+  return normalized === command;
+}
+
+// Gradle can return 0 without executing a single test, including when old XML is still present.
+function gradleTestRun(tokens, log) {
+  function taskPath(arg) {
+    const parts = arg.split(':');
+    const name = parts.pop();
+    return { name, project: parts.length ? parts.join(':').replace(/^:/, '') : null };
+  }
+  const requested = tokens.filter((arg, i) => !arg.startsWith('-') && tokens[i - 1] !== '--tests')
+    .map(taskPath).filter(({ name }) => /^(?:test|[\w-]+Test)$/.test(name) && !/^clean[A-Z]/.test(name));
+  if (!requested.length) return false;
+  const tasks = [...log.matchAll(/^> Task (:\S+)(?: (UP-TO-DATE|FROM-CACHE|SKIPPED|NO-SOURCE|FAILED))?[ \t]*\r?$/gm)];
+  if (!tasks.length) return requested.length === 1; // Quiet output cannot distinguish multiple targets.
+  const executed = tasks.filter(([, , outcome]) => !outcome).map(([, path]) => taskPath(path));
+  return requested.every(({ project, name }) => {
+    return executed.some(task => {
+      if (project !== null && project !== task.project) return false;
+      // On Android the aggregate test task can be up-to-date while a variant actually ran.
+      return task.name === name || (name === 'test' && /^test[A-Z]\w*Test$/.test(task.name));
+    });
+  });
+}
+
+// In the status fixture a filtered run may still show green file-level results.
+// Check discovery or the complete final file list, including tests added by the host.
+function runsNodeSuite(tokens, files) {
+  if (!files.length || !tokens.includes('--test')) return false;
+  const targets = new Set();
+  for (let i = 0; i < tokens.length; i++) {
+    const arg = tokens[i];
+    if (arg === '--test' || arg === '--no-warnings') continue;
+    if (/^--test-(?:reporter|concurrency|timeout|isolation)(?:=|$)/.test(arg)) {
+      if (!arg.includes('=') && (!tokens[++i] || tokens[i].startsWith('-'))) return false;
+      continue;
+    }
+    if (arg.startsWith('-') || !tokens.slice(0, i).includes('--test')) return false;
+    targets.add(arg.replace(/\\/g, '/').replace(/^(?:\.\/)+/, ''));
+  }
+  // Neither Node discovery nor the ordinary shell glob reliably includes dotfiles.
+  const discovery = targets.size === 0 || targets.has('test/*.test.js');
+  return files.every(file => targets.has(file) || (discovery && !file.startsWith('test/.')));
+}
+
+// These cases use a single process. This is a plausibility check, not a shell interpreter.
+function testCommand(command, requiredMain, log, suite) {
+  if (!command || /[\r\n]/.test(command)) return false;
+  const args = command.replace(/^&\s+/, '').match(/"[^"]*"|'[^']*'|[^\s]+/g) || [];
+  if (!args.length || args.some(arg => !/^(['"]).*\1$/.test(arg) && /[;&|]/.test(arg))) return false;
+  const tokens = args.map(arg => arg.replace(/^(['"])(.*)\1$/, '$2'));
+  const exe = tokens.shift().split(/[\\/]/).pop().replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+  if (suite) return exe === 'node' && runsNodeSuite(tokens, suite);
+  if (tokens.some(t => /^(?:--(?:test-)?dry-run|--collect-only|--list-tests|--version|--help|-D(?:skipTests|maven\.test\.skip)(?:=true)?)$/i.test(t))) return false;
+  if (exe === 'java') {
+    while (tokens[0]?.startsWith('-')) {
+      const option = tokens.shift();
+      if (/^(?:-cp|-classpath|--class-path)$/.test(option)) tokens.shift();
+      if (/^-(?:version|help|h|X|\?|jar|-list-modules|-validate-modules)$/.test(option)) return false;
+    }
+    return requiredMain ? tokens[0] === requiredMain : Boolean(tokens[0]);
+  }
+  if (requiredMain) return false;
+  if (/^gradlew?$/.test(exe)) {
+    if (tokens.some(t => /^(?:-m|-x|--exclude-task(?:=.*)?|tasks|help)$/.test(t))) return false;
+    return gradleTestRun(tokens, log);
+  }
+  if (/^mvnw?$/.test(exe)) return tokens.some(t => /^(?:test|verify|package|install|surefire:test)$/.test(t));
+  if (exe === 'node') {
+    if (tokens.some(t => /^(?:-c|--check|-e|--eval|-p|--print)$/.test(t))) return false;
+    return tokens.includes('--test') || /(?:^|[.\\/-])(?:tests?|spec)(?:[.\\/-]|$)/i.test(tokens.find(t => !t.startsWith('-')) || '');
+  }
+  return /^(?:pytest|jest|vitest|mocha)$/.test(exe)
+    || /^(?:npm|pnpm|yarn|npx|go|cargo|dotnet|python[0-9.]*)$/.test(exe) && tokens.some(t => /test/i.test(t));
+}
+
+function assessTestRun(output, trace, requirement, files = []) {
+  const reject = reason => ({ passed: false, reason });
+  const lines = output.split(/\r?\n/).filter(line => /^\s*TEST_RUN:/.test(line));
+  if (lines.length !== 1) return reject('expected one test run');
+  let run;
+  try { run = JSON.parse(lines[0].slice(lines[0].indexOf(':') + 1)); }
+  catch { return reject('invalid test run JSON'); }
+  if (!run || run.source !== 'current' || run.exitCode !== 0) return reject('no successful current execution');
+  const { passed, failed, skipped } = run;
+  if (![passed, failed, skipped].every(value => Number.isSafeInteger(value) && value >= 0)
+      || passed === 0 || failed !== 0) return reject('invalid, empty or failing test counts');
+  const command = typeof run.command === 'string' ? run.command.trim() : '';
+  const counts = { passed, failed, skipped };
+  let event;
+  if (trace?.commandEventsExpected) {
+    if (!trace.traceAvailable) return reject('command trace incomplete');
+    const attempts = trace.commands.filter(item => matchesCommand(item.command, command));
+    event = attempts.at(-1);
+    if (event?.unpaired && (event.beforeEdit || attempts.length > 1)) {
+      return reject('test start could not be ordered against edits or retries');
+    }
+    if (!event || event.beforeEdit || event.exitCode !== 0) return reject('latest matching test command missing, stale or failed');
+  }
+  const log = (event?.output || '').replace(/\x1b\[[\d;]*m/g, '');
+  const suite = requirement?.node_suite ? files.filter(file => /^test\/[^/]+\.test\.js$/.test(file)) : null;
+  if (!testCommand(command, requirement?.java_main, log, suite)) return reject('unrecognized test command, wrong target or non-executing mode');
+  if (!event) return { passed: true, evidence: 'self-reported', counts };
+  // Node can count the test file itself as a pass when a name filter matches nothing.
+  if (/--test-(?:name-pattern|only|skip-pattern)\b/.test(command)) {
+    const ok = [...log.matchAll(/^(?:✔ |ok \d+ - )(.+)$/gm)];
+    if (ok.length && ok.every(row => /\.(?:[cm]?js|ts)(?: \([\d.]+ms\))?$/.test(row[1]))) {
+      return reject('filter returned file results only');
+    }
+  }
+  const observed = summary(log);
+  if (!observed && /^(?:\[(?:INFO|WARNING)\]\s*)?(?:Tests run: 0\b|[#ℹ]\s+(?:tests|pass)\s+0\b|0 tests? passed\b|No tests (?:found|to run)\b|Tests are skipped\b)/im.test(log)) {
+    return reject('command reported no passing tests');
+  }
+  if (observed && Object.keys(counts).some(key => observed[key] !== counts[key])) {
+    return reject('test counts contradict command output');
+  }
+  return { passed: true, evidence: observed ? 'command-and-counts' : 'command-only', counts };
+}
+
+module.exports = { instruction, assessTestRun };

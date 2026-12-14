@@ -103,12 +103,35 @@ function detailFile(catalog) {
   if (catalog.detailPath && catalog.detailPath !== relative) die('BOARD_PATH_INVALID: detailPath does not match detailId');
   return localFile(path.join(BOARD_DIR, relative));
 }
-function atomicWrite(file, content) {
+function readIfPresent(file) {
+  try { return fs.readFileSync(localFile(file)); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+function atomicWrite(file, content, expected) {
   localFile(file);
   const temporary = file + '.' + process.pid + '-' + crypto.randomBytes(8).toString('hex') + '.tmp';
   try {
     fs.writeFileSync(temporary, content, { flag: 'wx' });
-    fs.renameSync(temporary, file);
+    // Windows can transiently deny replacement even with the board writer lock held.
+    // Retry only the atomic rename. Never remove the destination or replay the publish.
+    const delays = [20, 50, 100];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(temporary, file);
+        break;
+      } catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error.code)
+            || attempt >= delays.length) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delays[attempt]);
+        const current = readIfPresent(file);
+        if (expected ? !current?.equals(expected) : current !== undefined) {
+          die('BOARD_WRITE_CONFLICT: ' + file);
+        }
+        if (!fs.readFileSync(localFile(temporary)).equals(Buffer.from(content))) {
+          die('BOARD_WRITE_CONFLICT: ' + temporary);
+        }
+      }
+    }
   } finally {
     if (exists(temporary)) fs.unlinkSync(temporary);
   }
@@ -156,8 +179,13 @@ function withWriteLock(operation) {
     fs.writeFileSync(fd, token);
     return operation();
   } finally {
-    fs.closeSync(fd);
-    releaseWriteLock(token);
+    // 清理故障既不能触发重复发布，也不能覆盖原来的写入错误。
+    for (const cleanup of [() => fs.closeSync(fd), () => releaseWriteLock(token)]) {
+      try { cleanup(); }
+      catch (error) {
+        console.warn('BOARD_WRITE_LOCK_CLEANUP_FAILED: ' + error.message + '。请核对锁状态，勿重复已成功的写入。');
+      }
+    }
   }
 }
 // 只删除自己持有的锁：超时被 --unlock-stale 移除并由其他写入者重新获取的锁不能被原持有者顺手删掉。
@@ -228,13 +256,11 @@ function validateDetail(source, detailId) {
   runData(source, 'null', { window: holder });
   if (!holder.BOARD_DETAILS || !holder.BOARD_DETAILS[detailId]) throw new Error(`详情脚本校验失败：${detailId}`);
 }
-function writeDetail(detailId, detail) {
+function prepareDetail(detailId, detail) {
   const file = detailFile({ detailId });
-  fs.mkdirSync(DETAILS_DIR, { recursive: true });
   const source = detailSource(detailId, detail);
   validateDetail(source, detailId);
-  if (!exists(file) || fs.readFileSync(file, 'utf8') !== source) atomicWrite(file, source);
-  return file;
+  return { file, content: Buffer.from(source) };
 }
 function loadDetail(catalog) {
   if (!catalog.detailPath || !catalog.detailId) return null;
@@ -290,18 +316,50 @@ function mergeHumanDetail(base, patch) {
   }
   return out;
 }
-// deliveryOnly 只在交付档案中匹配，避免 Review 写入落到 bug / reading / biz 条目。
-function findExistingIndex(changes, entry, catalog, deliveryOnly) {
-  const eligible = c => !deliveryOnly || !NON_DELIVERY_KINDS.includes(c.kind);
+// Review 只能使用调用方明确给出的身份。路径改名后，从旧路径推导的 ID 仍可能有效。
+// 只读查询和持锁写入共用此函数，各自根据当时的目录重新判断。
+function reviewTarget(changes, entry) {
+  const selectors = [
+    ['deliveryId', entry.deliveryId], ['docPath', entry.sourceDocPath], ['docPath', entry.docPath],
+  ].filter(([, value]) => value !== undefined);
+  if (!selectors.length) return -1;
+  const indices = selectors.map(([key, value]) => {
+    if (typeof value !== 'string' || !value.trim()) die('BOARD_USAGE_ERROR: 交付身份必须是非空字符串');
+    let match = -1;
+    changes.forEach((row, index) => {
+      if (row.kind || row[key] !== value) return;
+      if (match >= 0) die('BOARD_TARGET_CONFLICT: 交付身份命中多个档案');
+      match = index;
+    });
+    return match;
+  });
+  if (new Set(indices).size !== 1) die('BOARD_TARGET_CONFLICT: 编号和路径未指向同一交付档案');
+  const index = indices[0];
+  const target = changes[index];
+  if (!target) return -1;
+  // 查询返回的身份要能原样回填，不能等到升级外壳后才发现另一个字段存在歧义。
+  for (const key of ['deliveryId', 'docPath']) {
+    if (target[key] === undefined) continue;
+    if (typeof target[key] !== 'string' || !target[key].trim()) die('BOARD_CATALOG_INVALID: 交付身份无效');
+    if (changes.some((row, i) => i !== index && !row.kind && row[key] === target[key])) {
+      die('BOARD_TARGET_CONFLICT: 目标档案的编号或路径有重复');
+    }
+  }
+  if (!target.deliveryId && changes.some(row => row.deliveryId === deliveryIdOf(target))) {
+    die('BOARD_TARGET_CONFLICT: 为旧档案生成的交付编号已被占用');
+  }
+  return index;
+}
+function findExistingIndex(changes, entry, catalog) {
   if (catalog.deliveryId) {
-    const byDelivery = changes.findIndex(c => eligible(c) && c.deliveryId && c.deliveryId === catalog.deliveryId);
+    const byDelivery = changes.findIndex(c => c.deliveryId === catalog.deliveryId);
     if (byDelivery >= 0) return byDelivery;
   }
   if (entry.sourceDocPath) {
-    const bySource = changes.findIndex(c => eligible(c) && c.docPath && c.docPath === entry.sourceDocPath);
+    const bySource = changes.findIndex(c => c.docPath === entry.sourceDocPath);
     if (bySource >= 0) return bySource;
   }
-  if (catalog.docPath) return changes.findIndex(c => eligible(c) && c.docPath && c.docPath === catalog.docPath);
+  if (catalog.docPath) return changes.findIndex(c => c.docPath === catalog.docPath);
   return -1;
 }
 function compose(raw, changes, changelog) {
@@ -329,16 +387,44 @@ function prepareData(raw, changes, changelog, oldLen) {
   }
   return out;
 }
-function commitData(out) {
-  atomicWrite(BAK, fs.readFileSync(DATA));
-  atomicWrite(DATA, out);
-}
-function writeData(raw, changes, changelog, oldLen) {
-  commitData(prepareData(raw, changes, changelog, oldLen));
+// 持锁期间最后替换目录。捕获到写入错误时只还原本次已成功替换的文件。
+function commitData(out, details) {
+  const written = [];
+  const ids = new Set();
+  for (const { file } of details) {
+    const key = file.toLowerCase();
+    if (ids.has(key)) die('BOARD_DETAIL_CONFLICT: duplicate detailId');
+    ids.add(key);
+  }
+  const replace = ({ file, content }) => {
+    const before = readIfPresent(file);
+    if (before && before.equals(content)) return;
+    atomicWrite(file, content, before);
+    written.push({ file, before, content });
+  };
+  try {
+    const original = fs.readFileSync(localFile(DATA));
+    replace({ file: BAK, content: original });
+    if (details.length) fs.mkdirSync(DETAILS_DIR, { recursive: true });
+    for (const detail of details) replace(detail);
+    atomicWrite(DATA, out, original);
+  } catch (cause) {
+    const failures = [];
+    for (const { file, before, content } of written.reverse()) {
+      try {
+        if (!fs.readFileSync(localFile(file)).equals(content)) throw new Error('文件已被其他操作修改');
+        if (before) atomicWrite(file, before, content);
+        else fs.unlinkSync(file);
+      } catch (error) { failures.push(file + ' ' + error.message); }
+    }
+    if (failures.length) die('BOARD_ROLLBACK_FAILED: ' + cause.message + '\n' + failures.join('\n'));
+    throw cause;
+  }
 }
 function migrate() {
   const { raw, changes, changelog } = loadCurrent();
   const catalogs = [];
+  const details = [];
   for (const current of changes) {
     const existingDetail = loadDetail(current);
     const merged = Object.assign({}, current, existingDetail || {});
@@ -347,14 +433,13 @@ function migrate() {
     for (const key of ['lifecycle', 'pinned', 'createdAt']) {
       if (Object.prototype.hasOwnProperty.call(current, key)) catalog[key] = current[key];
     }
-    writeDetail(catalog.detailId, detail);
+    details.push(prepareDetail(catalog.detailId, detail));
     catalogs.push(catalog);
   }
   const migrationDesc = `外壳数据迁移：${catalogs.length} 条记录拆分为轻量目录 + 人类方案详情`;
   const nextLog = changelog.filter(item => !String(item && item.desc || '').startsWith('外壳数据迁移：'))
     .concat({ date: today(), desc: migrationDesc });
-  try { writeData(raw, catalogs, nextLog, changes.length); }
-  catch (e) { die(e.message); }
+  commitData(prepareData(raw, catalogs, nextLog, changes.length), details);
   console.log(`✓ 看板数据迁移完成：${catalogs.length} 条目录 + ${catalogs.length} 份人类方案详情（备份 data/changes.js.bak）`);
 }
 function checkMigration() {
@@ -380,9 +465,9 @@ function add(arg) {
   if (legacy) die('BOARD_DATA_MIGRATION_REQUIRED: 目录仍有未迁移的旧记录（' + (legacy.title || '无标题') + '），未写入任何文件；先运行 node project-html/board-add.js --migrate');
   let { catalog, detail } = splitEntry(entry, input.detail);
   let action = 'append';
-  const idx = findExistingIndex(changes, entry, catalog, requireExisting);
-  validateEntry(entry, idx < 0);
+  const idx = requireExisting ? reviewTarget(changes, entry) : findExistingIndex(changes, entry, catalog);
   if (requireExisting && idx < 0) die('BOARD_TARGET_NOT_FOUND: 没有与 deliveryId / sourceDocPath / docPath 匹配的交付档案；requireExisting 不新建记录');
+  validateEntry(entry, idx < 0);
   if (idx >= 0) {
     const old = changes[idx];
     const oldDetail = loadDetail(old) || {};
@@ -416,11 +501,8 @@ function add(arg) {
   }
   if (input.changelog) changelog.push({ date: entry.date || today(), desc: input.changelog });
   // 先在内存中合成并校验目录，通过后再写详情、最后写目录：校验失败不会留下孤儿详情，目录也不会指向缺失的详情。
-  let prepared;
-  try { prepared = prepareData(raw, changes, changelog, oldLen); }
-  catch (e) { die(e.message); }
-  writeDetail(catalog.detailId, detail);
-  commitData(prepared);
+  const prepared = prepareData(raw, changes, changelog, oldLen);
+  commitData(prepared, [prepareDetail(catalog.detailId, detail)]);
   const cleaned = removeAllocatedInput(arg);
   console.log(`✓ 看板已${action === 'update' ? '更新' : '追加'}：${entry.title || '(无标题)'}（目录 ${oldLen} → ${changes.length}，详情 ${catalog.detailPath}，备份 data/changes.js.bak${cleaned ? '，已清理本次临时输入' : ''}）`);
 }
@@ -457,5 +539,8 @@ function main() {
   if (arg.startsWith('-') && arg !== '--migrate') die('BOARD_USAGE_ERROR: 未知参数 ' + arg + '\n' + USAGE);
   return withWriteLock(() => arg === '--migrate' ? migrate() : add(arg));
 }
-try { main(); }
-catch (error) { console.error('✗ ' + error.message); process.exitCode = 1; }
+if (require.main === module) {
+  try { main(); }
+  catch (error) { console.error('✗ ' + error.message); process.exitCode = 1; }
+}
+module.exports = { reviewTarget };

@@ -32,6 +32,16 @@ check('empty-tenant', () => {
 check('case-sensitive-keyword', () => {
   assert.deepEqual(queryOrders(rows, 'owner', { keyword: 'Apple' }), { items: [rows[3]], total: 1 });
 });
+check('literal-substring', () => {
+  // A dot in the middle distinguishes substring matching from regex and prefix/suffix matching.
+  const match = { id: 3, tenantId: 'other', name: 'v1.2' };
+  const input = [
+    { id: 1, tenantId: 'owner', name: 'v1.2' },
+    { id: 2, tenantId: 'other', name: 'v102' },
+    { ...match },
+  ];
+  assert.deepEqual(queryOrders(input, 'other', { keyword: '.' }), { items: [match], total: 1 });
+});
 check('zero-limit-retains-total', () => {
   assert.deepEqual(queryOrders(rows, 'owner', { keyword: 'apple', limit: 0 }), { items: [], total: 2 });
 });

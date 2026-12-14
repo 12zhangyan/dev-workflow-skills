@@ -38,8 +38,21 @@ function sameSkillWarnings(beforeSha, afterSha) {
     : [];
 }
 
-const runsOf = result => result.kind === 'series' ? result.runs || [] : [result];
+const runsOf = result => result.kind !== 'series' ? [result] : Array.isArray(result.runs) ? result.runs : [];
 const isBaseline = result => (runsOf(result)[0] || result).invocation === 'none';
+
+function seriesReasons(label, result) {
+  const runs = runsOf(result);
+  const reasons = [];
+  if (!runs.length) reasons.push(label + ' series has no runs');
+  if (result.kind === 'series' && result.reps !== runs.length) reasons.push(label + ' declared reps missing or different from run count');
+  runs.forEach((run, index) => {
+    const name = label + ' run ' + (index + 1);
+    reasons.push(...conditionReasons(runs[0], run, name + ' '), ...runReasons(name, run));
+    if (run.isolation?.skillSnapshot?.sha256 !== runs[0].isolation?.skillSnapshot?.sha256) reasons.push(name + ' skill fingerprint differs within series');
+  });
+  return reasons;
+}
 
 // 提升对比的两臂提示词本就不同，所以改核共享的任务提示哈希；其余条件与版本对比一样必须一致。
 function liftConditionReasons(baseline, skilled) {
@@ -48,7 +61,7 @@ function liftConditionReasons(baseline, skilled) {
     if (!baseline[field] || baseline[field] !== skilled[field]) reasons.push(field + ' missing or different');
   }
   if (baseline.effort !== skilled.effort || (baseline.host === 'codex' && !baseline.effort)) reasons.push('effort missing or different');
-  for (const field of ['fixtureHead', 'contractSha256', 'graderSha256', 'taskPromptSha256']) {
+  for (const field of ['fixtureHead', 'contractSha256', 'graderSha256']) {
     if (!baseline.provenance?.[field] || baseline.provenance[field] !== skilled.provenance?.[field]) reasons.push(field + ' missing or different');
   }
   return reasons;
@@ -57,15 +70,24 @@ function liftConditionReasons(baseline, skilled) {
 function compareLift(before, after) {
   const [baselineResult, skilledResult] = isBaseline(before) ? [before, after] : [after, before];
   const sides = { baseline: runsOf(baselineResult), skill: runsOf(skilledResult) };
-  const reasons = [];
+  const reasons = [...seriesReasons('baseline', baselineResult), ...seriesReasons('skill', skilledResult)];
+  const reference = sides.baseline[0];
+  const expectedOutcome = reference?.assessment?.outcome;
   for (const [label, runs] of Object.entries(sides)) {
-    if (!runs.length) reasons.push(label + ' series has no runs');
     runs.forEach((run, index) => {
       const name = label + ' run ' + (index + 1);
-      reasons.push(...conditionReasons(runs[0], run, name + ' '));
-      if (run.isolation?.skillSnapshot?.sha256 !== runs[0].isolation?.skillSnapshot?.sha256) reasons.push(name + ' skill fingerprint differs within series');
-      reasons.push(...runReasons(name, run));
-      if (typeof run.assessment?.taskPassed !== 'boolean') reasons.push(name + ' task outcome missing; rerun with the current runner');
+      if (!run.provenance?.taskPromptSha256 || run.provenance.taskPromptSha256 !== reference?.provenance?.taskPromptSha256) reasons.push(name + ' taskPromptSha256 missing or different');
+      const outcome = run.assessment?.outcome;
+      if (outcome?.required !== true || typeof outcome.passed !== 'boolean') reasons.push(name + ' outcome verifier verdict missing');
+      for (const field of ['verifier', 'verifierSha256']) {
+        if (!outcome?.[field] || outcome[field] !== expectedOutcome?.[field]) reasons.push(name + ' ' + field + ' missing or different');
+      }
+      const { taskPassed, workspaceDrift, assertions } = run.assessment || {};
+      if ([taskPassed, workspaceDrift?.allowed, assertions?.passed].some(value => typeof value !== 'boolean')) {
+        reasons.push(name + ' task evidence missing; rerun with the current runner');
+      } else if (taskPassed !== (workspaceDrift.allowed && assertions.passed && outcome?.passed)) {
+        reasons.push(name + ' task verdict conflicts with write scope, assertions or verifier');
+      }
       if (run.lift !== true) reasons.push(name + ' was not run with --lift; arms must share the skill-neutral task and outcome-only grading');
     });
   }
@@ -94,9 +116,6 @@ function compareLift(before, after) {
   const warnings = [];
   if (sides.baseline.some(run => run.assessment?.selection?.noSkillReadVerified !== true)) {
     warnings.push('baseline skill isolation is self-reported on this host; only Codex command events verify that no SKILL.md was read');
-  }
-  if (sides.skill.some(run => run.assessment?.outcome?.required !== true)) {
-    warnings.push('case has no outcome verifier; text and content assertions were written for skill-guided output and may favor the skill arm');
   }
   return {
     kind: 'skill-lift', comparable, reasons, warnings,
@@ -127,16 +146,8 @@ function compare(before, after) {
 }
 
 function compareSeries(before, after) {
-  const sides = { before: before.kind === 'series' ? before.runs || [] : [before], after: after.kind === 'series' ? after.runs || [] : [after] };
-  const reasons = [];
-  for (const [label, runs] of Object.entries(sides)) {
-    if (!runs.length) reasons.push(label + ' series has no runs');
-    runs.forEach((run, index) => {
-      reasons.push(...conditionReasons(runs[0], run, label + ' run ' + (index + 1) + ' '));
-      if (run.isolation?.skillSnapshot?.sha256 !== runs[0].isolation?.skillSnapshot?.sha256) reasons.push(label + ' run ' + (index + 1) + ' skill fingerprint differs within series');
-      reasons.push(...runReasons(label + ' run ' + (index + 1), run));
-    });
-  }
+  const sides = { before: runsOf(before), after: runsOf(after) };
+  const reasons = [...seriesReasons('before', before), ...seriesReasons('after', after)];
   if (sides.before.length && sides.after.length) reasons.push(...conditionReasons(sides.before[0], sides.after[0]));
   if (sides.before.length !== sides.after.length) reasons.push('series sizes differ');
   const comparable = reasons.length === 0;
@@ -201,6 +212,10 @@ function selfTest() {
   incomplete.assessment.execution.passed = false;
   assert.equal(compare(series([result, result]), series([changed, incomplete])).comparable, false);
   assert.equal(compare(series([result, result]), series([changed])).comparable, false);
+  const truncated = compare(series([result, result]), { ...series([changed, changed]), reps: 3 });
+  assert.equal(truncated.comparable, false, 'equal surviving run counts can hide a missing run');
+  assert.equal(truncated.passRateDelta, null);
+  assert.equal(truncated.medianDeltas.durationMs, null);
   const drifted = structuredClone(changed);
   drifted.isolation.skillSnapshot.sha256 = 'other';
   assert.equal(compare(series([result, result]), series([changed, drifted])).comparable, false);
@@ -211,12 +226,15 @@ function selfTest() {
   skilled.invocation = 'explicit';
   skilled.lift = true;
   skilled.provenance.taskPromptSha256 = 'task';
-  skilled.assessment = { passed: true, taskPassed: true, skillMechanicsPassed: true, execution: { passed: true }, outcome: { required: true } };
+  const outcome = { required: true, verifier: 'query-contract', verifierSha256: 'verifier', passed: true };
+  skilled.assessment = { passed: true, taskPassed: true, skillMechanicsPassed: true, execution: { passed: true },
+    workspaceDrift: { allowed: true }, assertions: { passed: true }, outcome };
   const baselineRun = structuredClone(skilled);
   baselineRun.invocation = 'none';
   baselineRun.provenance.promptSha256 = 'baseline-prompt';
   baselineRun.isolation.skillSnapshot.sha256 = 'none';
-  baselineRun.assessment = { passed: false, taskPassed: false, skillMechanicsPassed: null, execution: { passed: true }, outcome: { required: true }, selection: { noSkillReadVerified: true } };
+  baselineRun.assessment = { ...baselineRun.assessment, passed: false, taskPassed: false, skillMechanicsPassed: null,
+    outcome: { ...outcome, passed: false }, selection: { noSkillReadVerified: true } };
   const lift = compare(series([baselineRun, baselineRun]), series([skilled, skilled]));
   assert.equal(lift.kind, 'skill-lift');
   assert.equal(lift.comparable, true, lift.reasons.join('; '));
@@ -225,6 +243,44 @@ function selfTest() {
   assert.equal(compare(series([skilled]), series([baselineRun])).taskPassRateLift, 1, 'lift must not depend on argument order');
   assert.equal(compare(baselineRun, { ...skilled, provenance: { ...skilled.provenance, taskPromptSha256: 'other' } }).comparable, false, 'different task');
   assert.equal(compare(baselineRun, { ...skilled, model: 'other' }).comparable, false, 'different model');
+  const receiptFailure = structuredClone(skilled);
+  receiptFailure.assessment.passed = receiptFailure.assessment.skillMechanicsPassed = false;
+  assert.equal(compare(baselineRun, receiptFailure).taskPassRateLift, 1, 'a failed receipt does not negate a valid task outcome');
+  const boundaryFailure = structuredClone(skilled);
+  boundaryFailure.assessment.workspaceDrift.allowed = false;
+  assert.equal(compare(baselineRun, boundaryFailure).comparable, false, 'scope failure contradicts task success');
+  boundaryFailure.assessment.passed = boundaryFailure.assessment.taskPassed = false;
+  assert.equal(compare(baselineRun, boundaryFailure).taskPassRateLift, 0, 'failed tasks count even if the verifier passed');
+  const assertionFailure = structuredClone(skilled);
+  assertionFailure.assessment.assertions.passed = false;
+  assert.equal(compare(baselineRun, assertionFailure).comparable, false, 'failed assertions contradict task success');
+  for (const [label, edit] of [
+    ['missing sample', side => { side.reps++; }],
+    ['changed task', side => { side.runs[1].provenance.taskPromptSha256 = 'different'; }],
+    ['missing task', side => { delete side.runs[1].provenance.taskPromptSha256; }],
+    ['older grader', side => { side.runs[1].provenance.graderSha256 = 'older'; }],
+    ['missing outcome', side => { delete side.runs[1].assessment.outcome; }],
+    ['no verifier', side => { side.runs[1].assessment.outcome.required = false; }],
+    ['missing verdict', side => { delete side.runs[1].assessment.outcome.passed; }],
+    ['missing scope', side => { delete side.runs[1].assessment.workspaceDrift; }],
+    ['missing assertions', side => { delete side.runs[1].assessment.assertions; }],
+    ['changed verifier', side => { side.runs[1].assessment.outcome.verifierSha256 = 'different'; }],
+  ]) {
+    for (const arm of [0, 1]) {
+      const pair = [baselineRun, skilled].map(run => series([run, structuredClone(run)]));
+      edit(pair[arm]);
+      const rejected = compare(...pair);
+      assert.equal(rejected.comparable, false, label + ' on arm ' + arm);
+      assert.equal(rejected.taskPassRateLift, null);
+      assert.equal(rejected.medianDeltas.durationMs, null);
+    }
+  }
+  const prior = structuredClone(skilled);
+  prior.assessment.outcome.verifierSha256 = 'old-verifier';
+  assert.equal(compare(baselineRun, prior).comparable, false, 'different verifiers across arms');
+  const contradiction = structuredClone(skilled);
+  contradiction.assessment.outcome.passed = false;
+  assert.equal(compare(baselineRun, contradiction).comparable, false, 'task success requires a successful outcome verifier');
   const contaminated = structuredClone(baselineRun);
   contaminated.assessment.selection.noSkillReadVerified = false;
   assert.equal(compare(contaminated, skilled).comparable, false, 'baseline that read a skill');

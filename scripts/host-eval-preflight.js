@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 
 // Trusted repository graders and the exact number of checks each must report.
-const OUTCOME_VERIFIERS = { 'query-contract': 8, 'report-ownership': 4 };
+const OUTCOME_VERIFIERS = { 'query-contract': 9, 'report-ownership': 4, 'java-order-query': 2, 'status-regression': 6 };
 
 function within(parent, child) {
   const relative = path.relative(parent, child);
@@ -178,4 +178,4 @@ function inspect(args, tools) {
   };
 }
 
-module.exports = { inspect, fixturePath, OUTCOME_VERIFIERS };
+module.exports = { inspect, fixturePath, OUTCOME_VERIFIERS, within, physicalPath };

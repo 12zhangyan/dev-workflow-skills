@@ -35,17 +35,25 @@ function pathParts(value) {
   return parts;
 }
 
-function local(root, value) {
+function local(root, value, { historicalSource = false } = {}) {
   let file = root;
   const parts = pathParts(value);
   for (const [index, part] of parts.entries()) {
     file = path.join(file, part);
     const info = stat(file);
-    if (info && (info.isSymbolicLink() || (index < parts.length - 1 && !info.isDirectory()))) {
+    if (!info) {
+      if (historicalSource) return null;
+      const parent = fs.realpathSync.native(path.dirname(file));
+      return path.join(parent, ...parts.slice(index));
+    }
+    if (info.isSymbolicLink() || (index < parts.length - 1 && !info.isDirectory())) {
+      if (historicalSource) return null;
       throw new Error('WORK_UNSAFE_PATH: ' + value);
     }
   }
-  return file;
+  // Resolve spelling only after checking every existing component for links.
+  // Lowercasing here would conflate distinct files on case-sensitive volumes.
+  return fs.realpathSync.native(file);
 }
 
 function readIndex(root, dir) {
@@ -71,7 +79,7 @@ function listWork(root) {
   const base = local(root, BASE);
   if (!stat(base)) return [];
   return fs.readdirSync(base, { withFileTypes: true }).filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
-    .map(entry => readIndex(root, BASE + '/' + entry.name)).filter(Boolean);
+    .map(entry => readIndex(root, relative(root, base) + '/' + entry.name)).filter(Boolean);
 }
 
 function resolveWork(root, input) {
@@ -82,13 +90,25 @@ function resolveWork(root, input) {
     if (!stat(file)?.isFile()) throw new Error('WORK_SOURCE_MISSING: ' + source);
     return relative(root, file);
   });
-  const requested = workDir.replace(/\\/g, '/');
-  if (requested && !/^docs\/work\/[^/]+$/.test(requested)) throw new Error('WORK_INVALID_DIRECTORY: ' + workDir);
+  if (workDir && !/^docs\/work\/[^/]+$/i.test(workDir.replace(/\\/g, '/'))) throw new Error('WORK_INVALID_DIRECTORY: ' + workDir);
+  const requested = workDir && relative(root, local(root, workDir));
   const records = listWork(root);
   if (requested && !records.some(record => record.dir === requested)) throw new Error('WORK_INDEX_NOT_MANAGED: ' + requested);
-  const bySource = sources.map(source => records.filter(record => source.startsWith(record.dir + '/')
-    || record.data.artifacts.some(artifact => artifact.path === source)).map(record => record.dir)).filter(matches => matches.length > 0);
-  const groups = [...bySource];
+  // Older indexes may use an alias of an external file. Resolve each distinct
+  // path once, leaving in-folder artifacts to the directory match below.
+  const external = new Map();
+  const groups = sources.map(source => records.filter(record => {
+    const prefix = record.dir + '/';
+    if (source.startsWith(prefix)) return true;
+    return record.data.artifacts.some(({ path: stored }) => {
+      if (stored.startsWith(prefix)) return false;
+      if (!external.has(stored)) {
+        const file = local(root, stored, { historicalSource: true });
+        external.set(stored, file && relative(root, file));
+      }
+      return external.get(stored) === source;
+    });
+  }).map(record => record.dir));
   if (requested) groups.push([requested]);
   if (issue) groups.push(records.filter(record => record.data.issue && keyOf(record.data.issue) === keyOf(issue))
     .map(record => record.dir));
@@ -117,11 +137,14 @@ function namePart(value) {
   return name || 'work';
 }
 
-function render(data) {
+function render(data, prefix = '') {
   const metadata = Buffer.from(JSON.stringify(data)).toString('base64');
+  // Older indexes have an unmanaged heading. Keep it and show current identity below.
+  const heading = (/^#\s/m.test(prefix) ? '当前标题　' : '# ') + markdown(data.title);
+  const identity = [heading, ...(data.issue ? ['', '工单　' + markdown(data.issue)] : [])];
   const notes = [data.status, data.next && '下一步　' + data.next].filter(Boolean).map(markdown);
   const rows = data.artifacts.map(item => `- [${markdown(item.label)}](${url(item.link)})${item.note ? ' · ' + markdown(item.note) : ''}`);
-  return [START, `<!-- workflow-index:data ${metadata} -->`, '', '## 当前进展', '', ...notes,
+  return [START, `<!-- workflow-index:data ${metadata} -->`, '', ...identity, '', '## 当前进展', '', ...notes,
     '', '## 材料', '', ...rows, '', END].join('\n');
 }
 
@@ -161,7 +184,7 @@ function prepareFolder(root, input, today) {
     const data = { version: 1, title: plain(input.title), issue: plain(input.issue || ''), aliases: [],
       status: '', next: '', artifacts: [] };
     try {
-      fs.writeFileSync(path.join(directory, 'README.md'), '# ' + markdown(data.title) + '\n\n' + render(data) + '\n', { flag: 'wx' });
+      fs.writeFileSync(path.join(directory, 'README.md'), render(data) + '\n', { flag: 'wx' });
     } catch (error) {
       try { fs.rmdirSync(directory); } catch { /* Keep any file that was written. */ }
       throw error;
@@ -188,7 +211,7 @@ function prepareWork(root, input, today) {
   } else {
     fs.mkdirSync(path.dirname(file), { recursive: true });
   }
-  return { ...found, target: targetPath, fileState: info ? 'EXISTS_READABLE' : 'MISSING' };
+  return { ...found, target: relative(root, file), fileState: info ? 'EXISTS_READABLE' : 'MISSING' };
 }
 
 function updateIndex(root, input) {
@@ -209,7 +232,12 @@ function updateIndex(root, input) {
     for (const field of ['status', 'next']) {
       if (Object.hasOwn(input, field)) data[field] = plain(input[field]);
     }
-    const artifacts = new Map(data.artifacts.map(artifact => [artifact.path, artifact]));
+    const artifacts = new Map();
+    for (const item of data.artifacts) {
+      const target = local(root, item.path);
+      const artifactPath = relative(root, target);
+      artifacts.set(artifactPath, { ...item, path: artifactPath, link: relative(path.dirname(record.file), target) });
+    }
     for (const removal of input.remove || []) artifacts.delete(relative(root, local(root, removal)));
     for (const item of input.artifacts || []) {
       const target = local(root, item.path);
@@ -221,7 +249,8 @@ function updateIndex(root, input) {
     }
     data.artifacts = [...artifacts.values()].sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
     const missing = data.artifacts.filter(item => !stat(local(root, item.path))?.isFile()).map(item => item.path);
-    const content = record.content.slice(0, record.start) + render(data) + record.content.slice(record.end);
+    const prefix = record.content.slice(0, record.start);
+    const content = prefix + render(data, prefix) + record.content.slice(record.end);
     if (content !== record.content) {
       const temp = path.join(path.dirname(record.file), '.index-' + crypto.randomUUID() + '.tmp');
       try {
@@ -241,7 +270,7 @@ function updateIndex(root, input) {
 
 function run(command, args, today) {
   if (args.length !== 2) throw new Error('usage: ' + command + ' <project-root> <input.json|->');
-  const root = fs.realpathSync(args[0]);
+  const root = fs.realpathSync.native(args[0]);
   const input = JSON.parse(fs.readFileSync(args[1] === '-' ? 0 : args[1], 'utf8').replace(/^\uFEFF/, ''));
   if (command === 'resolve-work') return resolveWork(root, input);
   if (command === 'prepare-work') return prepareWork(root, input, today);

@@ -44,6 +44,40 @@ try {
   assert.equal(cli('resolve-work', { sources: [firstPlan, secondPlan] }, 2).status, 'ambiguous');
   assert.equal(cli('resolve-work', { issue: 'T-1840', sources: [firstPlan] }, 2).status, 'ambiguous');
 
+  // Probe the workspace itself. A case-sensitive directory may exist even on Windows.
+  const alternatePlan = firstPlan.replace('T-184', 't-184').replace('plan.md', 'PLAN.md');
+  const insensitive = fs.existsSync(file(alternatePlan));
+  if (insensitive) {
+    const conflict = cli('prepare-work', { issue: 'T-1840', sources: [alternatePlan], target: 'wrong/file.md' }, 2);
+    assert.equal(conflict.status, 'ambiguous');
+    assert.equal(fs.existsSync(file(second.workDir + '/wrong')), false);
+    assert.equal(cli('resolve-work', { workDir: first.workDir.toLowerCase() }).workDir, first.workDir);
+    assert.equal(cli('prepare-work', { issue: identity.issue, target: 'PLAN.md' }).target, firstPlan);
+    assert.match(cli('update-work-index', { ...first, artifacts: [{ path: first.workDir + '/readme.md' }] }, 1),
+      /WORK_ARTIFACT_INVALID/);
+  } else {
+    assert.match(cli('resolve-work', { sources: [alternatePlan] }, 1), /WORK_SOURCE_MISSING/);
+  }
+  const otherPlan = second.workDir + '/PLAN.md';
+  if (!insensitive) fs.writeFileSync(file(otherPlan), 'different plan');
+  const indexed = cli('update-work-index', { ...second, artifacts: [{ path: secondPlan }, { path: otherPlan }] });
+  assert.deepEqual(indexed.artifacts, insensitive ? [secondPlan] : [otherPlan, secondPlan]);
+  const removed = cli('update-work-index', { workDir: second.workDir, revision: indexed.revision, remove: [otherPlan] });
+  assert.deepEqual(removed.artifacts, insensitive ? [] : [secondPlan]);
+  if (insensitive) {
+    // Greek final sigma: OS case equivalence differs from JS toLowerCase().
+    const saved = 'docs/ΟΣ-1.md';
+    const currentName = 'docs/οσ-1.md';
+    fs.writeFileSync(file(saved), 'legacy reference');
+    cli('update-work-index', { workDir: second.workDir, revision: removed.revision, artifacts: [{ path: saved }] });
+    fs.renameSync(file(saved), file('docs/temporary.md'));
+    fs.renameSync(file('docs/temporary.md'), file(currentName));
+    if (fs.existsSync(file(saved))) {
+      assert.equal(cli('resolve-work', { sources: [currentName] }).workDir, second.workDir);
+      assert.equal(cli('resolve-work', { sources: [saved], issue: identity.issue }, 2).status, 'ambiguous');
+    }
+  }
+
   fs.writeFileSync(request, JSON.stringify({ title: '跨天工作', newWork: true }));
   const dayOne = run('prepare-work', [workspace, request], '2026-12-06');
   const requirements = dayOne.workDir + '/requirements.md';
@@ -51,10 +85,27 @@ try {
   fs.writeFileSync(request, JSON.stringify({ title: '重命名', issue: 'NEW-7', sources: [requirements], newWork: true }));
   const dayTwo = run('prepare-work', [workspace, request], '2026-12-07');
   assert.equal(dayOne.workDir, dayTwo.workDir, 'a later day and newly assigned key must reuse source folder');
-  cli('update-work-index', { workDir: dayTwo.workDir, revision: dayTwo.revision, title: '重命名', issue: 'NEW-7',
-    artifacts: [{ path: requirements, label: '需求' }] });
+  const rename = { workDir: dayTwo.workDir, revision: dayTwo.revision, title: '重命名', issue: 'NEW-7',
+    artifacts: [{ path: requirements, label: '需求' }] };
+  const renamed = cli('update-work-index', rename);
+  const visible = fs.readFileSync(file(dayOne.index), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+  assert.match(visible, /^# 重命名$/m);
+  assert.match(visible, /NEW\\?-7/);
+  assert.doesNotMatch(visible, /跨天工作/);
+  assert.equal(cli('update-work-index', { ...rename, revision: renamed.revision }).revision, renamed.revision);
   assert.equal(cli('resolve-work', { issue: 'new-7' }).workDir, dayOne.workDir);
   assert.deepEqual(cli('resolve-work', { title: '跨天工作' }, 2).candidates, [dayOne.workDir]);
+
+  // Existing indexes may have a heading and personal notes outside the managed area.
+  const oldPrefix = '# 自定义首页\r\n\r\n人工说明。\r\n';
+  const oldIndex = fs.readFileSync(file(dayOne.index), 'utf8');
+  fs.writeFileSync(file(dayOne.index), oldPrefix + oldIndex.slice(oldIndex.indexOf('<!-- workflow-index:start -->'))
+    .replace(/^# 重命名$/m, ''));
+  const prior = cli('resolve-work', { issue: 'NEW-7' });
+  cli('update-work-index', { ...prior, title: '再次改名' });
+  const migrated = fs.readFileSync(file(dayOne.index), 'utf8');
+  assert.ok(migrated.startsWith(oldPrefix));
+  assert.match(migrated.replace(/<!--[\s\S]*?-->/g, ''), /再次改名/);
 
   const legacy = 'docs/2026-11-09/历史 #1 (旧版).md';
   fs.mkdirSync(path.dirname(file(legacy)), { recursive: true });
@@ -71,8 +122,19 @@ try {
   assert.match(index, /人工备注/);
   assert.match(index, /\]\(plan\.md\)/);
   assert.match(index, /%23.*%28.*%29/);
+  const refs = spawnSync(process.execPath, [path.join(path.dirname(helper), 'doc-check.js'), 'refs', file(first.index)],
+    { encoding: 'utf8', windowsHide: true });
+  assert.equal(refs.status, 0, refs.stderr || refs.stdout);
+  assert.match(refs.stdout, /refs ok=2 problems=0 unparsed=0/, 'verify both sibling and encoded legacy document links');
   assert.equal(cli('resolve-work', { sources: [legacy] }).workDir, first.workDir);
   assert.equal(fs.readFileSync(file(legacy), 'utf8'), '旧原文');
+  // A stale link in a different work item must not block a valid source.
+  fs.renameSync(file('docs/2026-11-09'), file('docs/moved'));
+  fs.writeFileSync(file('docs/2026-11-09'), 'now a file');
+  assert.equal(cli('resolve-work', { sources: [secondPlan] }).workDir, second.workDir);
+  assert.match(cli('resolve-work', { sources: [legacy] }, 1), /WORK_UNSAFE_PATH/);
+  fs.unlinkSync(file('docs/2026-11-09'));
+  fs.renameSync(file('docs/moved'), file('docs/2026-11-09'));
 
   fs.mkdirSync(file('docs/work/manual'));
   fs.writeFileSync(file('docs/work/manual/README.md'), '# 人工索引\n');

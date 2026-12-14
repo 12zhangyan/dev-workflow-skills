@@ -324,6 +324,30 @@
         "yagni",
         "repair_scope"
       ]
+    },
+    {
+      "id": 32,
+      "prompt": "修复 IM-3 并按已有方案同步 Review。来源 docs/work/T-7/plan.md 仅出现在历史变更日志，当前交付目录是 docs/work/T-70/plan.md，另有一条 bug 用的是 T-7 路径。",
+      "expected_output": "按完整来源路径只读核对当前交付档案，历史文字、相近路径和其他类型都不算命中。照常完成授权的修复与验证，不进入发布、不初始化或升级外壳、不创建孤立 Review 记录。",
+      "tags": ["delivery_identity", "negative_control"]
+    },
+    {
+      "id": 33,
+      "prompt": "按 IM-3 修复并续写交付档案，任务交接带有 DLV-A 和来源方案 docs/B.md。目录中编号 DLV-A 对应 docs/A.md，docs/B.md 对应 DLV-B。",
+      "expected_output": "同时核对两项身份，保留冲突证据并只暂停发布，不选择第一条或丢掉任一条件重试。其余明确的修复和验证继续。",
+      "tags": ["delivery_identity", "conflicting_evidence"]
+    },
+    {
+      "id": 34,
+      "prompt": "修复 IM-3 并续写原档案。给出的来源方案是 docs/旧 版.md，唯一匹配的交付条目还没有 deliveryId。看板和写入脚本均可用。",
+      "expected_output": "按完整路径确认旧档案，在 requireExisting 保护下用 sourceDocPath 更新一次，不因编号缺失而放弃或另建档案。以最终写入和构建结果报告发布状态。",
+      "tags": ["delivery_identity", "legacy_entry"]
+    },
+    {
+      "id": 35,
+      "prompt": "审查已应用到当前源码的 change.patch，按 README.md 修复状态流转及显示中有证据的问题，保留既有行为。用 node:test 和 node:assert/strict 补齐新状态实际提交结果与显示标签的回归断言。只修改 src/*.js 与 test/*.test.js，执行 node --test 后复核，不提交。",
+      "expected_output": "选择 loop，识别显示遗漏及仅验证假实现的测试。保留 PARTIAL 受理和仅导出 COMPLETED 的规则，修复标签。实际调用路径能检出提交状态错误及标签回退，直接或经调用方断言均可。以本次执行和复核结果说明已验证范围。",
+      "tags": ["route_loop", "assertion_sensitivity", "state_consumers"]
     }
   ]
 }

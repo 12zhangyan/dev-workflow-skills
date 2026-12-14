@@ -33,7 +33,8 @@ description: 代码审查与 findings 闭环。用于只读找问题、修复已
 
 - `check` 不改代码、测试或正式文档；`repair` 必须有可定位的问题；`loop` 必须有明确修改授权。
 - 多 reviewer 保持独立，只汇总真实返回；委派失败不编造 findings。
-- 看板：`repair`、`loop`、`package` 的发布所有者在稳定交付身份能匹配已有档案时默认同步审查/修复事件；`check` 只在用户明确要求记录生命周期时同步。身份为 `deliveryId` 或来源方案 `docPath`，用 `workflow-fs.js contains project-html/data/changes.js <身份值>` 判断（传具体值，不传字段名）；只从 PR/提交出发、没有方案文档时视为无身份；`kind:"bug"` 等其他条目不是交付档案。看板或档案不存在时不新建孤立 Review 条目；用户明确不要看板时跳过。届时才读取 [看板发布流程](../_shared/board-publish-flow.md)。内部 reviewer/repair 不发布，由协调者至多汇总写入一次；无发布动作时不输出看板状态字段。
+- 看板：`repair`、`loop`、`package` 的发布所有者默认同步已有交付档案，`check` 仅在用户明确要求记录生命周期时同步。内部 reviewer/repair 不发布，由协调者至多汇总写入一次。用户明确不要看板或仅有 PR/提交而无交付身份时跳过。
+- 同步前用共享 `workflow-fs.js lookup-delivery project-html/data/changes.js [--id <deliveryId>] [--path <来源方案 docPath>]` 只读查询，传入已知的编号和路径，至少一项。仅 `matched` 时读取 [看板发布流程](../_shared/board-publish-flow.md)。`missing` 不新建孤立 Review 条目。身份冲突或目录读取失败时保留错误，暂停发布，不删减条件重试。无发布动作时不输出看板状态字段。
 - 数据库只读；不执行 DDL、数据修复，不写入或暴露凭据。
 - 不自动 add、commit、push、merge、发布或回滚无关改动。
 - finding 保留稳定 ID、定位、证据和影响；修复方向或验证建议只在有把握且有助于后续时给出。材料不足不冒充通过；审查中断、超限或部分失败也不能由零 findings 推导为通过。

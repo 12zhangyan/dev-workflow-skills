@@ -184,7 +184,7 @@
           },
           {
             "target": "skills/_shared/board-publish-flow.md",
-            "guard": "在稳定交付身份能匹配已有档案时默认同步审查/修复事件"
+            "guard": "`matched`"
           }
         ],
         "index_only": []
