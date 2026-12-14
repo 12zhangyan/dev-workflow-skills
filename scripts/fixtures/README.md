@@ -4,6 +4,7 @@ These directories contain intentionally incomplete or faulty implementations use
 
 - review-preview: Java review aggregation, with a real off-by-one and an unrelated false-positive claim.
 - review-state-consumers: Node.js input for read-only review and the separate writable case `review-loop-status-regression`. Three tests pass despite a missing label and a test that bypasses submission. The supplied change.patch is already applied. The writable case checks the result and replays the tests against two controlled regressions in temporary copies.
+  The read-only `review-local-ci` case runs both test files and checks for identification of the test double. Its command receipt belongs to the host evaluation only.
 - repair-query-contract: Node.js repair input; four of six contract tests initially fail. The original test/query.test.js is protected by the host contract; add another regression test only when useful.
 - repair-order-query: Self-contained Java controller and a failing main for `review-repair-scoped-write`. The verifier recompiles the final controller against the original test in a fresh temporary directory.
 - business-async-state: Synthetic business contract, implementation and event evidence disagree about when completion is allowed.

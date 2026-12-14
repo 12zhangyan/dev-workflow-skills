@@ -63,6 +63,7 @@ Codex 不要输入 `/yan-dev-doc` 或 `$yan-dev-doc`。本仓库的 Codex 推荐
 使用 yan-requirement-analysis skill 分析“工单超时筛选”需求，材料见 docs/prd/ticket-sla.md 和我贴的原型截图
 使用 yan-dev-doc skill 给“询价详情新报价标识”生成开发文档
 使用 yan-code-review skill，mode=check，审查 docs/review-fix/2026-07-06/xxx-review-task.md
+使用 yan-code-review skill，只对当前改动跑本地 CI，按项目必检项验证，不修复、不提交
 使用 yan-code-review skill，mode=repair，根据这些 findings 直接修复并运行验证
 使用 yan-code-review skill，mode=loop，基于 docs/2026-07-06/xxx.md 审查、修复、验证并复审当前工作区
 ```
@@ -108,6 +109,12 @@ Brief 只在接口产物影响接手时写 `api`，只在 VCS owner、未跟踪�
 - `Verification Gate`：测试、构建、接口或数据核对有结果。
 - `Review Gate`：使用 `yan-code-review` 的 `package / check / repair` 拆分模式，或用 `loop` 输出单 AI 审查、修复、验证和二次复审闭环。
 - `Submit Gate`：最终 status/diff/test/review/doc/sensitive 检查通过。
+
+### 提交前的本地 CI
+
+直接开发完成后可让 `yan-code-review` 单独运行[本地 CI](skills/_shared/local-ci.md)。`repair` 在验证代码、测试或构建改动时使用同一流程，`loop` 通过 `repair` 复用结果。只要求静态审查时不启动这组检查。方案阶段只记录计划。这里没有后台监听或提交钩子。
+
+Agent 从实际构建根和项目规则确认本轮必检项，优先用已有入口。需要顺序执行多个命令时，可用随技能安装的 [local-ci.js](skills/_shared/scripts/local-ci.js) 保留每步退出状态和未执行项。执行器不判定断言覆盖，仍需核对本轮结果。Git、离线 SVN 以及无版本库的副本均可验证。本地结果、远端 CI 和提交条件分别报告。
 
 ## 产物位置
 
@@ -253,6 +260,7 @@ node scripts/check-workflow-briefs.js
 node scripts/check-review-boundaries.js
 node scripts/check-document-boundaries.js
 node scripts/check-invariants.js
+node scripts/check-local-ci.js
 node scripts/check-installers.js
 node scripts/check-evals.js
 node project-html/build.js

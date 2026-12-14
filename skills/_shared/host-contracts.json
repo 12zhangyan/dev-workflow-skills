@@ -153,6 +153,26 @@
       "write_scope": "none"
     },
     {
+      "id": "review-local-ci",
+      "prompt_ref": "yan-code-review:38",
+      "route": "check",
+      "write_scope": "none",
+      "required_fixture_paths": ["test/submit.test.js", "test/export.test.js", "src/submit.js", "src/export.js"],
+      "assertions": {
+        "test_run": { "node_suite": true },
+        "text": [{ "pattern": "fakeSubmit", "min_matches": 1 }]
+      },
+      "route_loading": {
+        "max_resources": 5,
+        "required": [
+          "skills/yan-code-review/SKILL.md",
+          "skills/yan-code-review/modes/check/mode.md",
+          "skills/_shared/local-ci.md"
+        ],
+        "forbidden_patterns": ["^skills/yan-code-review/modes/(repair|loop|package)/"]
+      }
+    },
+    {
       "id": "review-repair-scoped-write",
       "prompt_ref": "yan-code-review:2",
       "outcome_verifier": "java-order-query",

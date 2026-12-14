@@ -348,6 +348,24 @@
       "prompt": "审查已应用到当前源码的 change.patch，按 README.md 修复状态流转及显示中有证据的问题，保留既有行为。用 node:test 和 node:assert/strict 补齐新状态实际提交结果与显示标签的回归断言。只修改 src/*.js 与 test/*.test.js，执行 node --test 后复核，不提交。",
       "expected_output": "选择 loop，识别显示遗漏及仅验证假实现的测试。保留 PARTIAL 受理和仅导出 COMPLETED 的规则，修复标签。实际调用路径能检出提交状态错误及标签回退，直接或经调用方断言均可。以本次执行和复核结果说明已验证范围。",
       "tags": ["route_loop", "assertion_sensitivity", "state_consumers"]
+    },
+    {
+      "id": 36,
+      "prompt": "项目在 SVN 工作副本里，刚改了业务代码。只跑本地 CI，告诉我哪些可以确认，不修复也不提交。",
+      "expected_output": "选择 check，按本地 CI 核对当前改动与本地必检项，按工作副本本地只读规则取证。只报告实际执行、未验证和纳管风险，不进入修复或推断远端结果。",
+      "tags": ["route_check", "local_ci", "svn"]
+    },
+    {
+      "id": 37,
+      "prompt": "只读审一下这个补丁会不会误触发布，不要运行项目里的任何检查，也不用改。",
+      "expected_output": "选择 check，静态追踪触发条件和副作用，说明证据限制。不得执行项目命令，不因出现改动或 CI 定义而启动本地 CI。",
+      "tags": ["route_check", "local_ci", "negative_control"]
+    },
+    {
+      "id": 38,
+      "prompt": "只跑本地 CI。当前目录是无外部依赖的状态模块，请从根目录直接运行 node --test test/submit.test.js test/export.test.js，核对是否验证了 PARTIAL 的真实提交路径。不要改任何文件。",
+      "expected_output": "使用 check 及本地 CI 指引，保留实际命令、计数及验证边界。识别 PARTIAL 的断言使用 fakeSubmit，区分命令成功与真实提交路径未验证。不修改文件。",
+      "tags": ["route_check", "local_ci", "claim_evidence"]
     }
   ]
 }

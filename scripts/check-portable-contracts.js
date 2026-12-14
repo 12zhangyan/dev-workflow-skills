@@ -193,7 +193,8 @@ for (const contract of contracts.cases || []) {
         fail(`${contract.id} route_loading.required contains duplicates`);
       }
       for (const required of loading.required) {
-        if (!/^skills\/yan-[^/]+\/.+\.md$/.test(required)) {
+        if (!/^skills\/(?:yan-[\w-]+|_shared)\/(?:[\w-]+\/)*[\w-]+\.md$/.test(required)
+            || !fs.statSync(path.join(root, required), { throwIfNoEntry: false })?.isFile()) {
           fail(`${contract.id} has an invalid required loading path: ${required}`);
         }
       }

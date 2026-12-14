@@ -74,9 +74,18 @@ function fail(message) {
         if (version.status !== 0 || !/^\d+(?::\d+)?M$/.test(version.stdout.trim())) {
           fail(`svnversion inside the working copy should report a modified revision without the server: ${version.stdout}${version.stderr}`);
         }
+        const ci = run(process.execPath, [path.join(root, 'skills/_shared/scripts/local-ci.js'),
+          '--run', '--step', 'working-copy', process.execPath, '-e',
+          "const fs = require('fs'); const assert = require('assert/strict');" +
+          "assert.equal(fs.readFileSync('A.java', 'utf8'), 'a\\nb\\n');" +
+          "assert.equal(fs.readFileSync('NewTest.java', 'utf8'), 'new\\n');"], wc);
+        const after = run('svn', ['status', '--non-interactive'], wc);
+        if (ci.status !== 0 || after.status !== 0 || after.stdout !== atRoot.stdout) {
+          fail(`local CI should see both changed files offline without changing SVN status: ${ci.stdout}${ci.stderr}${after.stderr}`);
+        }
         const networked = run('svn', ['log', '--non-interactive', '-l', '1'], wc);
         if (networked.status === 0) fail('svn log unexpectedly worked without the repository; recheck the networked-command list');
-        console.log('ok live svn probe: failure signals outside a working copy and offline status/svnversion inside one match the rule');
+        console.log('ok live svn probe: failure signals outside a working copy, offline status/svnversion and local CI inside one');
       } else {
         console.log('ok live svn probe: failure signals outside a working copy match the rule (svnadmin not installed; offline working-copy probe skipped)');
       }

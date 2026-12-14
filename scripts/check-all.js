@@ -25,6 +25,7 @@ const parallelChecks = [
   ['node', ['scripts/check-review-boundaries.js']],
   ['node', ['scripts/check-document-boundaries.js']],
   ['node', ['scripts/check-invariants.js']],
+  ['node', ['scripts/check-local-ci.js']],
   ['node', ['scripts/check-installers.js']],
   ['node', ['scripts/check-evals.js']],
 ];

@@ -529,6 +529,12 @@
         "work_folder",
         "no_board"
       ]
+    },
+    {
+      "id": 85,
+      "prompt": "只写实施方案。README 规定在 backend 目录运行本地 CI，验证无权限订单不可见。方案里交给开发 Agent 改完后执行。",
+      "expected_output": "从仓库核对实际命令、目录和拒绝路径的验收依据，在验证方式中列为计划，不能写成已通过。当前阶段不执行业务测试或修改业务代码。",
+      "tags": ["local_ci", "plan_only"]
     }
   ]
 }

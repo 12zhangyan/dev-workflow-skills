@@ -1,6 +1,6 @@
 ﻿---
 name: yan-code-review-check
-description: 对 Review 材料、patch/diff 或当前工作区执行只读代码审查，基于实际证据输出 findings 或明确材料边界。由 yan-code-review 根入口的 check mode 加载。
+description: 对 Review 材料、patch/diff 或当前工作区执行只读代码审查，或按明确请求运行本地 CI。由 yan-code-review 根入口的 check mode 加载。
 ---
 
 # 只读代码审查
@@ -8,6 +8,8 @@ description: 对 Review 材料、patch/diff 或当前工作区执行只读代码
 ## 目标与权限
 
 找出会影响正确性、业务语义、数据、安全、并发、兼容或验证有效性的真实问题，并让结论可复核。不得修改代码、测试、正式文档、VCS 或数据库；用户明确要求同步既有交付档案时，仅可按根入口的看板规则写看板元数据。
+
+仅在用户明确要求运行本地 CI 时读取 [本地 CI](../../../_shared/local-ci.md)。单独验证时核对下文的 VCS 归属，执行所需检查并报告结果，不扩展为全面审查或修复。loop 的首审只确定验证范围，待修复或确认无需修改后再验证。
 
 ## 自主审查
 

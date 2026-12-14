@@ -1,6 +1,6 @@
 ﻿---
 name: yan-code-review
-description: 代码审查与 findings 闭环。用于只读找问题、修复已有 findings、审查并修复，以及独立多 reviewer 或结果汇总；未授权修改时只读。兼容 review-check、review-repair、review-loop、review-fix。
+description: 代码审查、本地 CI 与 findings 闭环。用于验证当前改动、只读找问题、修复已有 findings、审查并修复，以及独立多 reviewer 或结果汇总。未授权修改时只读。兼容 review-check、review-repair、review-loop、review-fix。
 ---
 
 # Code Review
@@ -13,7 +13,7 @@ description: 代码审查与 findings 闭环。用于只读找问题、修复已
 
 | 意图 | 模式 | 权限 |
 |---|---|---|
-| 只审查、找问题，或没有明确修改授权 | `check` | 只读 |
+| 只跑本地 CI、只审查、找问题，或没有明确修改授权 | `check` | 不改源码，只按请求验证或审查 |
 | 已有 findings/明确问题，只要求修复 | `repair` | 可改问题涉及的代码与测试 |
 | 明确要求审查并按需修复（可附带已知 findings 作为首审输入） | `loop` | 可在授权范围内修改 |
 | 独立多 reviewer、外部分发、汇总结果或修复交接 | `package` | 可写必要协作产物，不改业务代码 |

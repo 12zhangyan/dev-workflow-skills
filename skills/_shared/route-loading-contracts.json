@@ -206,6 +206,10 @@
             "guard": "审查维度或格式仍不足时读取"
           },
           {
+            "target": "skills/_shared/local-ci.md",
+            "guard": "仅在用户明确要求运行本地 CI 时读取"
+          },
+          {
             "target": "skills/_shared/interaction-policy.md",
             "guard": "需要处理冲突时读取"
           },
@@ -247,6 +251,10 @@
           {
             "target": "skills/yan-code-review/modes/repair/reference.md",
             "guard": "复杂归一化或需要审计回执时才读取"
+          },
+          {
+            "target": "skills/_shared/local-ci.md",
+            "guard": "仅在准备验证代码、测试或构建改动，或用户要求本地 CI 时读取并执行"
           },
           {
             "target": "skills/_shared/interaction-policy.md",
