@@ -1,0 +1,16 @@
+<!-- workflow-index:start -->
+<!-- workflow-index:data eyJ2ZXJzaW9uIjoxLCJ0aXRsZSI6IuacrOWcsENJ5LiO6LSo6YeP6Zeo56aB5LyY5YyWIiwiaXNzdWUiOiIiLCJhbGlhc2VzIjpbXSwic3RhdHVzIjoi5qOA5p+l5YWl5Y+j44CB6K6i5Y2V5o+Q5Lqk6K+E5rWL5ZKM5Y+v6YCJ6aG555uu5oyH5Luk5bey5pu05paw44CC5pys5Zyw5YWo6YeP5qOA5p+lIDIwLzIwIOmAmui/h++8jOWuieijheeKtuaAgeS4uiBDVVJSRU5U44CC5a6/5Li75a+554Wn5bCa5pyq5a6M5oiQ44CCIiwibmV4dCI6Iuihpem9kOWQjOadoeS7tueahOWuv+S4u+Wunui3keivgeaNru+8jOWGjeWIpOaWreiDveWQpuWHj+WwkeaVtOi9ruWuoeafpeOAgiIsImFydGlmYWN0cyI6W3sicGF0aCI6ImRvY3Mvd29yay8yMDI2LTEyLTIxLeacrOWcsENJ5LiO6LSo6YeP6Zeo56aB5LyY5YyWL3BsYW4ubWQiLCJsYWJlbCI6IuacrOWcsCBDSSDkuI7otKjph4/pl6jnpoHkvJjljJbmlrnmoYgiLCJsaW5rIjoicGxhbi5tZCIsIm5vdGUiOiIifSx7InBhdGgiOiJkb2NzL3dvcmsvMjAyNi0xMi0yMS3mnKzlnLBDSeS4jui0qOmHj+mXqOemgeS8mOWMli92ZXJpZmljYXRpb24ubWQiLCJsYWJlbCI6IuWunuaWveS4jumqjOaUtuiusOW9lSIsImxpbmsiOiJ2ZXJpZmljYXRpb24ubWQiLCJub3RlIjoiIn1dfQ== -->
+
+# 本地CI与质量门禁优化
+
+## 当前进展
+
+检查入口、订单提交评测和可选项目指令已更新。本地全量检查 20/20 通过，安装状态为 CURRENT。宿主对照尚未完成。
+下一步　补齐同条件的宿主实跑证据，再判断能否减少整轮审查。
+
+## 材料
+
+- [本地 CI 与质量门禁优化方案](plan.md)
+- [实施与验收记录](verification.md)
+
+<!-- workflow-index:end -->

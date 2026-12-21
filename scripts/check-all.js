@@ -8,6 +8,7 @@
 //   node scripts/check-all.js --serial           one check at a time (easier to read while debugging)
 const { spawn } = require('child_process');
 const os = require('os');
+const root = require('path').resolve(__dirname, '..');
 
 const parallelChecks = [
   ['node', ['scripts/check-scripts.js']],
@@ -34,21 +35,12 @@ const tailChecks = [
   ['node', ['scripts/check-git-diff.js']],
 ];
 
-const argv = process.argv.slice(2);
-const serial = argv.includes('--serial');
-const onlyIndex = argv.indexOf('--only');
-const only = onlyIndex >= 0 ? argv[onlyIndex + 1] : null;
-const unknown = argv.filter((arg, index) => arg !== '--serial' && arg !== '--only' && !(onlyIndex >= 0 && index === onlyIndex + 1));
-if (unknown.length || (onlyIndex >= 0 && !only)) {
-  console.error('usage: node scripts/check-all.js [--serial] [--only <substring of a check script>]');
-  process.exit(1);
-}
-const selected = (list) => list.filter(([, args]) => !only || args.join(' ').includes(only));
-
 function run([cmd, args]) {
   const label = [cmd, ...args].join(' ');
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], shell: false });
+    const child = spawn(cmd === 'node' ? process.execPath : cmd, args, {
+      cwd: root, stdio: ['ignore', 'pipe', 'pipe'], shell: false,
+    });
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });
     child.stderr.on('data', (chunk) => { output += chunk; });
@@ -80,18 +72,30 @@ async function runPool(checks, limit) {
   return results;
 }
 
-(async () => {
-  const limit = serial ? 1 : Math.max(2, Math.min(4, os.cpus().length));
+async function main(argv) {
+  const onlyIndex = argv.indexOf('--only');
+  const only = onlyIndex >= 0 ? argv.splice(onlyIndex, 2)[1] : null;
+  if (argv.length > 1 || argv.some(arg => arg !== '--serial') || (onlyIndex >= 0 && (!only || only.startsWith('--')))) {
+    console.error('usage: node scripts/check-all.js [--serial] [--only <substring of a check script>]');
+    process.exitCode = 1;
+    return;
+  }
+  const selected = (list) => list.filter(([, args]) => !only || args.join(' ').includes(only));
+  const limit = argv.includes('--serial') ? 1 : Math.max(2, Math.min(4, os.cpus().length));
   const results = await runPool(selected(parallelChecks), limit);
   for (const check of selected(tailChecks)) {
     const result = await run(check);
     report(result);
     results.push(result);
   }
-  if (!results.length) {
-    console.error(`no check matches --only ${only}`);
-    process.exit(1);
-  }
-  if (results.some((result) => !result.ok)) process.exit(1);
-  console.log('\nok all checks passed');
-})();
+  const total = parallelChecks.length + tailChecks.length;
+  const passed = results.filter(result => result.ok).length;
+  const ok = results.length > 0 && passed === results.length && (only !== null || passed === total);
+  const scope = only ? `filtered only=${JSON.stringify(only)}` : 'full';
+  if (!results.length) console.error(`no check matches --only ${only}`);
+  console.log(`\n${ok ? 'ok' : 'FAIL'} checks scope=${scope} passed=${passed} selected=${results.length} total=${total}`);
+  if (!ok) process.exitCode = 1;
+}
+
+if (require.main === module) main(process.argv.slice(2));
+module.exports = { parallelChecks, tailChecks };

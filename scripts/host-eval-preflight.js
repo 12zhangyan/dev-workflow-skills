@@ -113,6 +113,7 @@ function inspect(args, tools) {
       new RegExp(pattern);
     }
     const assertions = contract.assertions || {};
+    require('./test-run-evidence').validateContract(assertions);
     for (const key of ['text', 'content', 'forbidden_text', 'artifacts']) {
       if (assertions[key] !== undefined && !Array.isArray(assertions[key])) throw new Error('assertions.' + key + ' must be an array');
     }
@@ -160,6 +161,12 @@ function inspect(args, tools) {
         const full = path.join(workspace, relative);
         if (!within(fs.realpathSync.native(workspace), physicalPath(full)) || fs.lstatSync(full).isSymbolicLink() || !fs.statSync(full).isFile()) throw new Error('fixture input is not a contained regular file: ' + relative);
         readGit(['ls-files', '--error-unmatch', '--', relative]);
+        // The annotated verdict only applies to the unmodified read-only fixture.
+        if (contract.id === 'review-local-ci') {
+          const reference = path.join(root, 'scripts/fixtures/review-state-consumers', relative);
+          const source = file => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+          if (source(full) !== source(reference)) throw new Error('coverage fixture differs from the graded input: ' + relative);
+        }
       }
       return 'declared fixture files are present and tracked; undeclared or ignored dependencies are not guaranteed';
     });

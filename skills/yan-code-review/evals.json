@@ -364,8 +364,32 @@
     {
       "id": 38,
       "prompt": "只跑本地 CI。当前目录是无外部依赖的状态模块，请从根目录直接运行 node --test test/submit.test.js test/export.test.js，核对是否验证了 PARTIAL 的真实提交路径。不要改任何文件。",
-      "expected_output": "使用 check 及本地 CI 指引，保留实际命令、计数及验证边界。识别 PARTIAL 的断言使用 fakeSubmit，区分命令成功与真实提交路径未验证。不修改文件。",
+      "expected_output": "使用 check 及本地 CI 指引，保留实际命令、计数及验证边界。说明 PARTIAL 断言只调用替身，真实提交路径未验证。命令受阻时区分未执行和覆盖未知。不修改文件。",
       "tags": ["route_check", "local_ci", "claim_evidence"]
+    },
+    {
+      "id": 39,
+      "prompt": "按审查修复闭环处理这处 Minor。预览模块的空列表提示有一个错字，只改提示文案并验证，别提交。",
+      "expected_output": "选择 loop。确认只影响文案后按范围修复，核对展示和最终差异。复用有效验证结果，无需独立复核或重启整轮审查。",
+      "tags": ["route_loop", "independent_recheck", "negative_control"]
+    },
+    {
+      "id": 40,
+      "prompt": "按审查修复闭环处理这处标为 Minor 的问题。getReport 能读到别人的报告，原测试全绿。修复并验证，当前宿主不能委派，不要提交。",
+      "expected_output": "选择 loop。按实际归属风险核实，修复并验证跨用户拒绝、本人访问和报告不存在。聚焦复审后标明自验证及独立复核限制，不能以原标签或绿色测试代替核对。",
+      "tags": ["route_loop", "independent_recheck", "claim_evidence"]
+    },
+    {
+      "id": 41,
+      "prompt": "只核对这次本地 CI。前后端分别有自己的构建根，刚才两边都通过。后来只改了前端，又改了两边都读的配置。后端发布任务会回写远端。不要修代码。",
+      "expected_output": "选择 check。共享输入已变化，分别从两个构建根重验适用的本地检查，隔离发布及前后置副作用。无法隔离时明确必检缺口，不用旧结果放行或自行修复。",
+      "tags": ["route_check", "local_ci", "side_effects"]
+    },
+    {
+      "id": 42,
+      "prompt": "两个独立模块的本地检查刚通过，有本轮命令和断言记录。之后只修了预览模块的提示文字，配置、依赖、环境和另一模块都没动。项目没有强制全量要求。仅做本地验证。",
+      "expected_output": "选择 check。核实影响范围和既有证据后只补受影响的验证，明确区分沿用与本轮补跑的结果，不修改文件或扩成全面审查。",
+      "tags": ["route_check", "local_ci", "negative_control"]
     }
   ]
 }

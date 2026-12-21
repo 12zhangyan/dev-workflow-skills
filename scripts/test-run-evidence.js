@@ -8,6 +8,30 @@ const instruction = [
   '后三项为互斥的用例数，错误计入 failed。Java main 整组断言可按一个用例计。未知值填 null，不从构建成功推断。'
 ].join('');
 
+function validateContract({ test_run: run, coverage }) {
+  if (run !== undefined && run !== true) {
+    const node = run?.node_suite === true && Object.keys(run).every(key => ['node_suite', 'expected_passes'].includes(key))
+      && (run.expected_passes === undefined || (Number.isSafeInteger(run.expected_passes) && run.expected_passes > 0));
+    const java = typeof run?.java_main === 'string' && Object.keys(run).length === 1
+      && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(run.java_main);
+    if (!node && !java) throw new Error('invalid test_run requirement');
+  }
+  if (coverage !== undefined && (!run || typeof coverage?.target !== 'string' || !/^\S+$/.test(coverage.target)
+      || typeof coverage.covered !== 'boolean')) {
+    throw new Error('coverage requires test_run, a target token and a boolean covered');
+  }
+}
+
+function assessCoverage(output, expected) {
+  const lines = output.split(/\r?\n/).filter(line => /^\s*COVERAGE\s*:/i.test(line));
+  if (lines.length !== 1) return { passed: false, reason: 'expected one coverage verdict' };
+  const match = lines[0].trim().match(/^COVERAGE:\s*(\S+)\s+(covered|uncovered|unknown)$/);
+  if (!match || match[1] !== expected.target) return { passed: false, reason: 'invalid coverage verdict or target' };
+  if (match[2] === 'unknown') return { passed: false, target: match[1], reason: 'coverage not established' };
+  const covered = match[2] === 'covered';
+  return { passed: covered === expected.covered, target: match[1], covered };
+}
+
 // Compare only unambiguous summaries from one command. Never save the raw event output.
 function summary(output) {
   const maven = [...output.matchAll(/Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+),\s*Skipped:\s*(\d+)(.*)/g)];
@@ -120,6 +144,9 @@ function assessTestRun(output, trace, requirement, files = []) {
   const { passed, failed, skipped } = run;
   if (![passed, failed, skipped].every(value => Number.isSafeInteger(value) && value >= 0)
       || passed === 0 || failed !== 0) return reject('invalid, empty or failing test counts');
+  if (requirement?.expected_passes !== undefined && (passed !== requirement.expected_passes || skipped !== 0)) {
+    return reject('incomplete fixture test run');
+  }
   const command = typeof run.command === 'string' ? run.command.trim() : '';
   const counts = { passed, failed, skipped };
   let event;
@@ -153,4 +180,4 @@ function assessTestRun(output, trace, requirement, files = []) {
   return { passed: true, evidence: observed ? 'command-and-counts' : 'command-only', counts };
 }
 
-module.exports = { instruction, assessTestRun };
+module.exports = { instruction, validateContract, assessTestRun, assessCoverage };

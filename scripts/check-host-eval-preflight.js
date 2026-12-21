@@ -39,6 +39,7 @@ try {
   mustGit(['init', '-q']);
   mustGit(['config', 'user.name', 'Fixture']);
   mustGit(['config', 'user.email', 'fixture@example.invalid']);
+  fs.cpSync(path.join(root, 'scripts/fixtures/review-state-consumers'), fixture, { recursive: true });
   fs.writeFileSync(path.join(fixture, 'input.txt'), 'original\n');
   fs.writeFileSync(path.join(fixture, '.gitignore'), 'ignored/\n');
   fs.writeFileSync(path.join(fixture, '.gitattributes'), 'input.txt filter=preflight-test\n');
@@ -91,6 +92,12 @@ try {
   assert(fs.readFileSync(path.join(fixture, '.git/index')).equals(index));
   assert.equal(fs.existsSync(marker), false, 'offline inspection must not invoke configured Git hooks/filters');
   for (const key of ['filter.preflight-test.clean', 'filter.preflight-test.process', 'filter.preflight-test.required']) mustGit(['config', '--unset', key]);
+  assert(report(['--case', 'review-local-ci'], 0).valid);
+  const submitTest = path.join(fixture, 'test/submit.test.js');
+  const original = fs.readFileSync(submitTest);
+  fs.writeFileSync(submitTest, original.toString().replace("fakeSubmit('PARTIAL')", "submit('PARTIAL')"));
+  assert(report(['--case', 'review-local-ci'], 1).checks.some(check => check.id === 'fixture-resources' && check.status === 'invalid'));
+  fs.writeFileSync(submitTest, original);
   fs.writeFileSync(path.join(fixture, 'input.txt'), 'dirty\n');
   assert(report([], 1).checks.some(check => check.id === 'clean-fixture' && check.status === 'invalid'));
   mustGit(['add', 'input.txt']);
@@ -118,6 +125,15 @@ try {
   contract.required_fixture_paths = ['input.txt'];
   contract.assertions = { text: [{ pattern: '[', min_matches: 1 }] };
   assert.equal(inspect(args, tools).valid, false);
+  const coverage = { target: 'submit(PARTIAL)', covered: false };
+  for (const assertions of [
+    { coverage }, { test_run: true, coverage: { ...coverage, covered: 'false' } },
+    { test_run: true, coverage: { ...coverage, target: 'two tokens' } },
+    { test_run: { node_suite: true, expected_passes: 0 } },
+  ]) {
+    contract.assertions = assertions;
+    assert(inspect(args, tools).checks.some(check => check.id === 'grader-config' && check.status === 'invalid'));
+  }
   delete contract.assertions;
   contract.route_loading = { max_resources: 2, required: ['skills/yan-code-review/modes/check/mode.md'], forbidden_patterns: [] };
   assert.equal(inspect(args, tools).valid, true);

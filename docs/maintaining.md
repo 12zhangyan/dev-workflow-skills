@@ -8,11 +8,13 @@ Cross-platform filesystem decisions use `skills/_shared/scripts/workflow-fs.js` 
 
 For `--lift`, keep every run on both sides. The comparator checks each run's shared task digest, verifier identity, verifier digest and verdict. Series must contain the declared number of runs. A failed task counts in its arm. Missing evidence, mixed graders or inconsistent outcomes invalidate the comparison and leave deltas null. Re-run both arms after changing the grader.
 
-`review-repair-scoped-write`, `review-loop-closed-loop` and `review-loop-status-regression` request a single `TEST_RUN` line. The ordinary skills and lift comparisons do not require it. Run the test as a separate command. The repair fixture needs both Java sources listed in the contract and must execute the specified test main class. A sample receipt is shown below.
+`review-local-ci`, `review-repair-scoped-write`, `review-loop-closed-loop` and `review-loop-status-regression` request a single `TEST_RUN` line. The ordinary skills and lift comparisons do not require it. Run the test as a separate command. The repair fixture needs both Java sources listed in the contract and must execute the specified test main class. A sample receipt is shown below.
 
 ```text
 TEST_RUN: {"command":"java -cp out example.OrderQueryControllerTest","source":"current","exitCode":0,"passed":1,"failed":0,"skipped":0}
 ```
+
+Only `review-local-ci` requests a second verdict, `COVERAGE: submit(PARTIAL) <covered|uncovered|unknown>`. Preflight compares the four declared inputs with the reference fixture, allowing line-ending differences. The suite must run both files with three passes and no skips. The grader records execution and coverage separately. Missing, repeated, conflicting or unknown verdicts fail. The expected verdict stays in the grading contract. Check the explanation against the receipt when sampling results. The offline self-test injects the same rejection into two temporary copies and checks which suite catches it.
 
 The grader requires a recognized test invocation, a current successful exit, at least one pass and no failures. It labels text-only reports `self-reported`. For Codex the most recently started matching command must succeed. After a completed file edit, its start and completion must share an item ID and command, with the start after that edit. This keeps a slower, earlier run from overriding the current one. The grade records `command-only` when only the invocation and exit can be corroborated, or `command-and-counts` for a matching Node, Maven or Gradle summary. Raw event output stays in memory. A shell edit can escape file-change events. Custom wrappers, complex shell syntax and uncommon test launchers can require manual review. Neither a command match nor its counts establish that the assertions test the intended behavior.
 

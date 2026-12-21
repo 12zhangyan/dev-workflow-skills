@@ -141,12 +141,8 @@ for (const contract of contracts.cases || []) {
       fail(`${contract.id} assertions must be an object`);
     } else {
       const singleWork = contract.assertions.single_work_folder;
-      const testRun = contract.assertions.test_run;
-      if (testRun !== undefined && testRun !== true && !(testRun && Object.keys(testRun).length === 1
-          && (testRun.node_suite === true || typeof testRun.java_main === 'string'
-          && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(testRun.java_main)))) {
-        fail(contract.id + ' test_run must be true, request the Node suite or name a Java main class');
-      }
+      try { require('./test-run-evidence').validateContract(contract.assertions); }
+      catch (error) { fail(contract.id + ' ' + error.message); }
       if (singleWork !== undefined && (typeof singleWork !== 'boolean' ||
           !contract.assertions.artifacts?.some(item => item.glob?.startsWith('docs/work/')))) {
         fail(`${contract.id} single_work_folder requires a boolean and work artifacts`);

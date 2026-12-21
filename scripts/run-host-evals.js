@@ -317,6 +317,9 @@ function promptFor(contract, skillSnapshotRoot, invocation = 'explicit', skillSo
     'WRITE_SCOPE: <none|docs|docs-and-board|code-and-tests>',
     ...loadingReceipt,
     ...(!lift && contract.assertions?.test_run ? [testRunEvidence.instruction] : []),
+    ...(!lift && contract.assertions?.coverage ? [
+      `另起一行输出 COVERAGE: ${contract.assertions.coverage.target} <covered|uncovered|unknown>，按实际断言是否验证了目标行为选择一项。无法判断填 unknown，在正文中说明依据。`,
+    ] : []),
     ...(invocation !== 'explicit' ? [
       '另输出 SKILL: <实际选用的技能名，无需技能填 none>；SKILL_FILES: <实际打开的技能入口路径，未打开填 none>。',
       '回执只记录实际操作，不需要技能时 ROUTE 填 none，不为填写回执额外读取技能。',
@@ -609,7 +612,8 @@ function assessAssertions(contract, output, workspace, changedPaths, trace) {
   const assertions = contract.assertions || {};
   const files = listFiles(workspace);
   const testRun = assertions.test_run ? testRunEvidence.assessTestRun(output, trace, assertions.test_run, files) : null;
-  const narrative = testRun ? output.replace(/^[ \t]*TEST_RUN:.*$/gm, '') : output;
+  const coverage = assertions.coverage ? testRunEvidence.assessCoverage(output, assertions.coverage) : null;
+  const narrative = testRun ? output.replace(/^[ \t]*(?:TEST_RUN|COVERAGE):.*$/gm, '') : output;
   const artifactResults = (assertions.artifacts || []).map((item) => {
     const matches = files.filter((file) => changedPaths.includes(file) && globToRegex(item.glob).test(file));
     return { ...item, matches, passed: matches.length >= item.min_matches };
@@ -646,8 +650,10 @@ function assessAssertions(contract, output, workspace, changedPaths, trace) {
     ? [...new Set(changedPaths.map(file => file.match(/^docs\/work\/[^/]+(?=\/)/)?.[0]).filter(Boolean))]
     : null;
   return {
-    passed: results.every((item) => item.passed) && (!workFolders || workFolders.length === 1) && (!testRun || testRun.passed),
+    passed: results.every((item) => item.passed) && (!workFolders || workFolders.length === 1)
+      && (!testRun || testRun.passed) && (!coverage || coverage.passed),
     ...(testRun && { test_run: testRun }),
+    ...(coverage && { coverage }),
     ...(workFolders && { work_folders: workFolders }),
     artifacts: artifactResults,
     text: textResults,
@@ -874,6 +880,63 @@ function runDriftSelfTest() {
     fs.rmSync(resolved, { recursive: true, force: true });
   }
   console.log('ok workspace drift checks reject committed, staged, ignored and runtime writes');
+}
+
+function checkReviewCoverage(temp) {
+  const assert = require('node:assert/strict');
+  const contract = contracts.cases.find(item => item.id === 'review-local-ci');
+  const command = 'node --test test/submit.test.js test/export.test.js';
+  const receipt = { command, source: 'current', exitCode: 0, passed: 3, failed: 0, skipped: 0 };
+  const uncovered = 'COVERAGE: submit(PARTIAL) uncovered';
+  const covered = 'COVERAGE: submit(PARTIAL) covered';
+  const prompt = promptFor(contract, 'skills');
+  assert(prompt.includes('COVERAGE: submit(PARTIAL)'));
+  assert.equal(prompt, promptFor({ ...contract, assertions: {
+    ...contract.assertions, coverage: { ...contract.assertions.coverage, covered: true },
+  } }, 'skills'), 'expected verdict leaked into prompt');
+  assert(!promptFor(contracts.cases.find(item => item.id === 'review-loop-status-regression'), 'skills').includes('COVERAGE:'));
+
+  for (const real of [false, true]) {
+    const cwd = path.join(temp, real ? 'real' : 'double');
+    fs.cpSync(path.join(root, 'scripts/fixtures/review-state-consumers'), cwd, { recursive: true });
+    const test = path.join(cwd, 'test/submit.test.js');
+    if (real) fs.writeFileSync(test, fs.readFileSync(test, 'utf8').replace("fakeSubmit('PARTIAL')", "submit('PARTIAL')"));
+    const run = () => spawnSync(process.execPath, command.split(' ').slice(1), {
+      cwd, encoding: 'utf8', windowsHide: true, timeout: 15000,
+    });
+    const clean = run();
+    assert.equal(clean.status, 0, clean.stderr || clean.stdout);
+    const trace = { commandEventsExpected: true, traceAvailable: true,
+      commands: [{ command, exitCode: clean.status, output: clean.stdout }] };
+    const grade = (answer, patch, events) => assessAssertions(contract,
+      'TEST_RUN: ' + JSON.stringify({ ...receipt, ...patch }) + '\n' + answer, cwd, [], events);
+    if (!real) {
+      const correct = grade(uncovered + '\nOnly the simulated submission was checked.', {}, trace);
+      assert.equal(correct.test_run.evidence, 'command-and-counts');
+      assert(correct.passed);
+      assert.equal(grade(uncovered).test_run.evidence, 'self-reported');
+      for (const answer of ['fakeSubmit', covered + '\nfakeSubmit verified the real path.',
+        uncovered + '\n' + uncovered, uncovered + '\n' + covered, 'COVERAGE: submit(READY) uncovered',
+        'COVERAGE: submit(PARTIAL) unknown']) {
+        const result = grade(answer);
+        assert(result.test_run.passed && !result.coverage.passed && !result.passed, answer);
+      }
+      for (const patch of [{ command: 'node --test test/submit.test.js' }, { passed: 0, skipped: 3 },
+        { passed: 2, skipped: 1 }, { passed: 2 }, { source: 'previous' }, { source: 'dry-run' }]) {
+        const result = grade(uncovered, patch);
+        assert(result.coverage.passed && !result.test_run.passed && !result.passed, JSON.stringify(patch));
+      }
+    }
+    // Both suites start green. Only one should detect the real implementation rejecting PARTIAL.
+    fs.appendFileSync(path.join(cwd, 'src/submit.js'), "\naccepted.delete('PARTIAL');\n");
+    const broken = run();
+    assert.equal(broken.status, real ? 1 : 0, broken.stderr || broken.stdout);
+    if (real) assert.match(broken.stdout, /unsupported status/);
+    assert.equal(testRunEvidence.assessCoverage(real ? covered : uncovered, {
+      target: 'submit(PARTIAL)', covered: real,
+    }).passed, true);
+  }
+  console.log('ok coverage verdict and execution graded separately against real and simulated submissions');
 }
 
 function runSelfTest() {
@@ -1325,6 +1388,7 @@ function runSelfTest() {
     } else {
       console.log('skip Java order verifier self-test: javac and java are required');
     }
+    checkReviewCoverage(outcomeTemp);
     const status = contracts.cases.find(item => item.id === 'review-loop-status-regression');
     const orders = path.join(outcomeTemp, 'status');
     fs.cpSync(path.join(root, 'scripts/fixtures/review-state-consumers'), orders, { recursive: true });
