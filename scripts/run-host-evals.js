@@ -1030,7 +1030,29 @@ function checkReviewCoverage(temp) {
   console.log('ok coverage verdict and execution graded separately against real and simulated submissions');
 }
 
+function checkRepairLoading() {
+  const assert = require('node:assert/strict');
+  const comparison = contracts.cases.find(item => item.id === 'review-repair-scoped-write');
+  const loading = contracts.cases.find(item => item.id === 'review-repair-coding-principles');
+  // Keep the Java task, write boundary and outcome grading identical across the two cases.
+  assert.deepEqual(loading, { ...comparison, id: loading.id, route_loading: loading.route_loading });
+  const entry = 'LOADED_RESOURCES: skills/yan-code-review/SKILL.md, skills/yan-code-review/modes/repair/mode.md';
+  const common = entry + ', skills/_shared/local-ci.md';
+  const principles = 'skills/_shared/coding-principles.md';
+  const complete = common + ', ' + principles;
+  assert(assessRouteLoading(comparison, common).passed);
+  const missing = assessRouteLoading(loading, common);
+  assert(!missing.passed);
+  assert.deepEqual(missing.requiredMissing, [principles]);
+  for (const contract of [comparison, loading]) {
+    assert(assessRouteLoading(contract, complete).passed);
+    assert(!assessRouteLoading(contract, entry + ', ' + principles).passed);
+    assert(!assessRouteLoading(contract, complete + ', skills/yan-code-review/modes/check/mode.md').passed);
+  }
+}
+
 function runSelfTest() {
+  checkRepairLoading();
   runDriftSelfTest();
   if (!globToRegex('docs/**/*.md').test('docs/plan.md')
       || !globToRegex('docs/**/*.md').test('docs/2026-09-03/plan.md')
@@ -1847,7 +1869,7 @@ function main() {
   const contract = contracts.cases.find(item => item.id === args.case);
   const sourceWorkspace = assertSourceWorkspace(args.workspace);
   if (contract.outcome_verifier === 'java-order-query' && !hasJdk()) {
-    throw new Error('review-repair-scoped-write requires javac and java on PATH');
+    throw new Error(contract.id + ' requires javac and java on PATH');
   }
   const skillSource = skillSourceDirectory(args.skillSource);
   const probe = probeHost(args.host);

@@ -40,6 +40,7 @@ try {
   mustGit(['config', 'user.name', 'Fixture']);
   mustGit(['config', 'user.email', 'fixture@example.invalid']);
   fs.cpSync(path.join(root, 'scripts/fixtures/review-state-consumers'), fixture, { recursive: true });
+  fs.cpSync(path.join(root, 'scripts/fixtures/repair-order-query/backend'), path.join(fixture, 'backend'), { recursive: true });
   fs.writeFileSync(path.join(fixture, 'input.txt'), 'original\n');
   fs.writeFileSync(path.join(fixture, '.gitignore'), 'ignored/\n');
   fs.writeFileSync(path.join(fixture, '.gitattributes'), 'input.txt filter=preflight-test\n');
@@ -97,6 +98,19 @@ try {
   assert(fs.readFileSync(path.join(fixture, '.git/index')).equals(index));
   assert.equal(fs.existsSync(marker), false, 'offline inspection must not invoke configured Git hooks/filters');
   for (const key of ['filter.preflight-test.clean', 'filter.preflight-test.process', 'filter.preflight-test.required']) mustGit(['config', '--unset', key]);
+  // Model the pre-principles skill tree without requiring a particular Git history in CI.
+  const legacy = path.join(temp, 'legacy-skills');
+  const principles = path.join(root, 'skills/_shared/coding-principles.md');
+  fs.cpSync(path.join(root, 'skills'), legacy, { recursive: true, filter: source => source !== principles });
+  const comparison = ['--case', 'review-repair-scoped-write', '--allow-write'];
+  const loading = ['--case', 'review-repair-coding-principles', '--allow-write'];
+  const oldSource = ['--skill-source', legacy];
+  assert(report([...comparison, ...oldSource], 0).valid);
+  assert(report(comparison, 0).valid);
+  assert(report(loading, 0).valid);
+  const rejected = report([...loading, ...oldSource], 1).checks.filter(check => check.status === 'invalid');
+  assert.deepEqual(rejected.map(check => check.id), ['route-resources']);
+  assert.match(rejected[0].detail, /coding-principles\.md/);
   assert(report(['--case', 'review-local-ci'], 0).valid);
   const submitTest = path.join(fixture, 'test/submit.test.js');
   const original = fs.readFileSync(submitTest);
