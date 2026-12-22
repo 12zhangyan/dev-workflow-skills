@@ -232,13 +232,20 @@ function updateIndex(root, input) {
     for (const field of ['status', 'next']) {
       if (Object.hasOwn(input, field)) data[field] = plain(input[field]);
     }
+    // Removing an exact index entry never needs to traverse its former location.
+    // Other spellings must still resolve safely on the actual filesystem.
+    const removals = new Set((input.remove || []).map(value => pathParts(value).join('/')));
+    const recorded = new Set(data.artifacts.map(item => item.path));
     const artifacts = new Map();
     for (const item of data.artifacts) {
+      if (removals.has(item.path)) continue;
       const target = local(root, item.path);
       const artifactPath = relative(root, target);
       artifacts.set(artifactPath, { ...item, path: artifactPath, link: relative(path.dirname(record.file), target) });
     }
-    for (const removal of input.remove || []) artifacts.delete(relative(root, local(root, removal)));
+    for (const removal of removals) {
+      if (!recorded.has(removal)) artifacts.delete(relative(root, local(root, removal)));
+    }
     for (const item of input.artifacts || []) {
       const target = local(root, item.path);
       if (!stat(target)?.isFile() || target === record.file) throw new Error('WORK_ARTIFACT_INVALID: ' + item.path);

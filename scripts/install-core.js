@@ -70,29 +70,42 @@ function validateTargets(targets, command) {
   return [...new Set(selected)];
 }
 
-function listFiles(root, base = root) {
-  if (!fs.existsSync(root)) return [];
+function listFiles(root, base = root, regularOnly = false) {
+  if (!regularOnly && !fs.existsSync(root)) return [];
   const result = [];
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     const full = path.join(root, entry.name);
-    if (entry.isDirectory()) result.push(...listFiles(full, base));
+    if (entry.isDirectory()) result.push(...listFiles(full, base, regularOnly));
     else if (entry.isFile()) result.push(path.relative(base, full).replace(/\\/g, '/'));
+    else if (regularOnly) throw new Error('cannot verify non-regular entry: ' + full);
   }
   return result.sort();
 }
 
-function hashTree(root) {
+function addFileToHash(hash, rel, bytes) {
+  hash.update(rel);
+  hash.update('\0');
+  hash.update(bytes);
+  hash.update('\0');
+}
+
+function hashTree(root, regularOnly = false, skillNames = [], onFile) {
   const hash = crypto.createHash('sha256');
-  for (const rel of listFiles(root)) {
-    hash.update(rel);
-    hash.update('\0');
-    hash.update(fs.readFileSync(path.join(root, ...rel.split('/'))));
-    hash.update('\0');
+  const files = listFiles(root, root, regularOnly);
+  // Preserve existing digests for ordinary releases. Empty Skill directories
+  // also affect the managed set, but have no file paths to represent them.
+  for (const name of skillNames) {
+    if (!files.some(file => file.startsWith(name + '/'))) hash.update(name + '/\0');
+  }
+  for (const rel of files) {
+    const bytes = fs.readFileSync(path.join(root, ...rel.split('/')));
+    addFileToHash(hash, rel, bytes);
+    if (onFile) onFile(rel, bytes);
   }
   return hash.digest('hex');
 }
 
-function loadManifest(skillsRoot, targetName) {
+function readManifest(skillsRoot, targetName) {
   const file = path.join(skillsRoot, MANIFEST);
   if (!fs.existsSync(file)) return { manifest: null, state: 'missing', notes: [] };
   try {
@@ -104,11 +117,14 @@ function loadManifest(skillsRoot, targetName) {
     if (![1, MANIFEST_SCHEMA].includes(schemaVersion)) {
       return { manifest: null, state: 'unsupported', notes: [`unsupported-schema:${schemaVersion}`] };
     }
-    if (!Array.isArray(value.managedSkills)
-      || !value.managedSkills.every(safeManagedName)
-      || !value.installedHashes
-      || typeof value.installedHashes !== 'object'
-      || Array.isArray(value.installedHashes)) {
+    const { managedSkills, installedHashes } = value;
+    if ((schemaVersion === MANIFEST_SCHEMA && (typeof value.sourceTreeHash !== 'string' || !/^[a-f0-9]{64}$/.test(value.sourceTreeHash)))
+      || !Array.isArray(managedSkills) || !managedSkills.length
+      || new Set(managedSkills).size !== managedSkills.length
+      || !installedHashes || typeof installedHashes !== 'object' || Array.isArray(installedHashes)
+      || Object.keys(installedHashes).length !== managedSkills.length
+      || !managedSkills.every(name => safeManagedName(name) && Object.hasOwn(installedHashes, name)
+        && typeof installedHashes[name] === 'string' && /^[a-f0-9]{64}$/.test(installedHashes[name]))) {
       return { manifest: null, state: 'invalid', notes: ['invalid-managed-contract'] };
     }
     if (value.target && targetName && value.target !== targetName) {
@@ -131,14 +147,54 @@ function loadManifest(skillsRoot, targetName) {
   }
 }
 
+function sourceSnapshot(sourceRoot, target) {
+  const names = sourceSkillNames(sourceRoot);
+  const root = path.join(sourceRoot, 'skills');
+  if (!target) return { names, hash: hashTree(root, false, names) };
+  // The distribution digest includes root files and legacy directories that are never staged.
+  // Derive both copied and normalized bytes from the same source read.
+  const managedFiles = crypto.createHash('sha256');
+  const skills = new Map(names.map(name => [name, crypto.createHash('sha256')]));
+  const hash = hashTree(root, false, names, (rel, bytes) => {
+    const slash = rel.indexOf('/');
+    if (slash < 0) return;
+    const skill = skills.get(rel.slice(0, slash));
+    if (!skill) return;
+    addFileToHash(managedFiles, rel, bytes);
+    const strip = target.stripSkillBom && path.basename(rel) === 'SKILL.md';
+    addFileToHash(skill, rel.slice(slash + 1), strip ? withoutUtf8Bom(bytes) : bytes);
+  });
+  const installedHashes = Object.fromEntries(names.map(name => [name, skills.get(name).digest('hex')]));
+  return { names, hash, managedFilesHash: managedFiles.digest('hex'), installedHashes };
+}
+
+function loadManifest(skillsRoot, targetName, sourceRoot, snapshot) {
+  const loaded = readManifest(skillsRoot, targetName);
+  if (!loaded.manifest || !sourceRoot || !fs.existsSync(path.join(sourceRoot, 'skills'))) return loaded;
+  // A changed release can add or retire Skills. An identical distribution must
+  // own exactly its own directories, even if both manifest lists were edited.
+  const { names, hash } = snapshot || sourceSnapshot(sourceRoot);
+  if (loaded.manifest.sourceTreeHash !== hash) {
+    return { ...loaded, sourceChanged: true };
+  }
+  const managed = loaded.manifest.managedSkills;
+  if (managed.length !== names.length || !names.every(name => managed.includes(name))) {
+    return { manifest: null, state: 'invalid', notes: ['invalid-managed-contract'] };
+  }
+  return loaded;
+}
+
+function withoutUtf8Bom(bytes) {
+  return bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes;
+}
+
 function removeUtf8BomFromSkillFiles(root) {
   for (const rel of listFiles(root)) {
     if (path.basename(rel) !== 'SKILL.md') continue;
     const file = path.join(root, ...rel.split('/'));
     const bytes = fs.readFileSync(file);
-    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-      fs.writeFileSync(file, bytes.subarray(3));
-    }
+    const normalized = withoutUtf8Bom(bytes);
+    if (normalized !== bytes) fs.writeFileSync(file, normalized);
   }
 }
 
@@ -261,11 +317,13 @@ function cleanupEmptyParents(start, stop) {
 
 function sourceSkillNames(sourceRoot) {
   const skills = path.join(sourceRoot, 'skills');
-  if (!fs.existsSync(skills)) fail(`source does not contain skills/: ${sourceRoot}`);
-  return fs.readdirSync(skills, { withFileTypes: true })
+  if (!fs.existsSync(skills)) throw new Error(`source does not contain skills/: ${sourceRoot}`);
+  const names = fs.readdirSync(skills, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && !LEGACY_NAMES.has(entry.name))
     .map((entry) => entry.name)
     .sort();
+  if (!names.length || !names.every(safeManagedName)) throw new Error('empty or invalid source Skill list');
+  return names;
 }
 
 function safeManagedName(name) {
@@ -291,11 +349,6 @@ function sourceVersion(sourceRoot, explicit) {
   return result.stdout.trim() + suffix;
 }
 
-function copySkill(source, destination, stripSkillBom) {
-  fs.cpSync(source, destination, { recursive: true });
-  if (stripSkillBom) removeUtf8BomFromSkillFiles(destination);
-}
-
 function addPlanItem(plan, name, disposition, reason) {
   const existing = plan.get(name);
   if (!existing || (existing.disposition === 'discard' && disposition === 'backup')) {
@@ -305,7 +358,8 @@ function addPlanItem(plan, name, disposition, reason) {
 
 function prepareInstallContext(sourceRoot, home, targetName, version) {
   const paths = targetPaths(home, targetName);
-  const manifestState = loadManifest(paths.skillsRoot, targetName);
+  const snapshot = sourceSnapshot(sourceRoot);
+  const manifestState = loadManifest(paths.skillsRoot, targetName, sourceRoot, snapshot);
   if (['foreign', 'unsupported', 'invalid'].includes(manifestState.state)) {
     throw new Error(
       `cannot safely replace ${targetName}: ${MANIFEST} is ${manifestState.state}`
@@ -313,7 +367,7 @@ function prepareInstallContext(sourceRoot, home, targetName, version) {
     );
   }
   const previous = manifestState.manifest;
-  const names = sourceSkillNames(sourceRoot);
+  const names = snapshot.names;
   const previousHashes = previous ? previous.installedHashes : {};
   const plan = new Map();
 
@@ -358,12 +412,13 @@ function prepareInstallContext(sourceRoot, home, targetName, version) {
     home,
     targetName,
     version,
+    sourceTreeHash: snapshot.hash,
     names,
     plan: [...plan.values()],
     manifestState,
     stageRoot: path.join(home, STAGING_DIR, targetName, id),
     transactionRoot: path.join(home, BACKUP_DIR, targetName, id),
-    stagedHashes: {},
+    stagedHashes: Object.create(null),
     moved: [],
     activated: [],
     previousManifestMoved: false,
@@ -385,21 +440,39 @@ function printInstallPlan(context) {
   for (const name of context.names) process.stdout.write(`  [PLAN] INSTALL ${name}\n`);
 }
 
+function verifyInstallFiles(context, root) {
+  for (const name of context.names) {
+    const skill = path.join(root, name);
+    if (!fs.lstatSync(skill).isDirectory() || hashTree(skill, true) !== context.stagedHashes[name]) {
+      throw new Error('installed Skill differs from source: ' + skill);
+    }
+  }
+}
+
 function stageInstall(context) {
-  fs.mkdirSync(path.join(context.stageRoot, 'skills'), { recursive: true });
+  const stagedSkills = path.join(context.stageRoot, 'skills');
+  fs.mkdirSync(stagedSkills, { recursive: true });
   for (const name of context.names) {
     const source = path.join(context.sourceRoot, 'skills', name);
-    const staged = path.join(context.stageRoot, 'skills', name);
-    copySkill(source, staged, context.target.stripSkillBom);
+    fs.cpSync(source, path.join(stagedSkills, name), { recursive: true });
     maybeFail(`stage:${context.targetName}:${name}`);
-    context.stagedHashes[name] = hashTree(staged);
   }
+  // A source file can change and revert during cpSync. Capture the copied bytes before stripping BOMs.
+  const copiedHash = hashTree(stagedSkills);
+  if (context.target.stripSkillBom) removeUtf8BomFromSkillFiles(stagedSkills);
+  const current = sourceSnapshot(context.sourceRoot, context.target);
+  if (current.hash !== context.sourceTreeHash || current.names.join('/') !== context.names.join('/')
+      || copiedHash !== current.managedFilesHash) {
+    throw new Error('source changed during staging; retry installation');
+  }
+  context.stagedHashes = current.installedHashes;
+  verifyInstallFiles(context, stagedSkills);
   const manifest = {
     schemaVersion: MANIFEST_SCHEMA,
     distribution: DISTRIBUTION,
     target: context.targetName,
     sourceVersion: context.version,
-    sourceTreeHash: hashTree(path.join(context.sourceRoot, 'skills')),
+    sourceTreeHash: context.sourceTreeHash,
     installedAt: new Date().toISOString(),
     installMode: 'clean-replace',
     managedSkills: context.names,
@@ -426,7 +499,7 @@ function activateInstall(context) {
   }
 
   const activeManifest = path.join(context.skillsRoot, MANIFEST);
-  if (fs.existsSync(activeManifest)) {
+  if (context.manifestState.manifest || fs.existsSync(activeManifest)) {
     fs.renameSync(activeManifest, path.join(context.transactionRoot, MANIFEST));
     context.previousManifestMoved = true;
   }
@@ -439,6 +512,7 @@ function activateInstall(context) {
     maybeFail(`activate:${context.targetName}:${name}`);
   }
   maybeFail(`manifest:${context.targetName}`);
+  verifyInstallFiles(context, context.skillsRoot);
   fs.renameSync(path.join(context.stageRoot, MANIFEST), activeManifest);
   context.manifestWritten = true;
 }
@@ -455,13 +529,22 @@ function rollbackInstall(context) {
   if (context.manifestWritten) {
     attempt(() => fs.rmSync(path.join(context.skillsRoot, MANIFEST), { force: true }));
   }
+  // A user can save into a just-activated directory during install or restore.
+  // Keep those edits in a separate, restorable snapshot.
+  const activatedRoot = context.transactionRoot + '-activation';
   for (const item of [...context.activated].reverse()) {
-    attempt(() => fs.rmSync(item.active, { recursive: true, force: true }));
-  }
-  for (const item of [...context.moved].reverse()) {
     attempt(() => {
-      if (fs.existsSync(item.held)) fs.renameSync(item.held, item.active);
+      fs.mkdirSync(activatedRoot, { recursive: true });
+      const held = path.join(activatedRoot, item.name);
+      fs.renameSync(item.active, held);
+      const reason = backupReason(held, context.stagedHashes[item.name]);
+      if (reason) process.stdout.write(`  [BACKUP] ${item.name} (${reason}) -> ${held.replace(/\\/g, '/')}\n`);
+      else fs.rmSync(held, { recursive: true, force: true });
     });
+  }
+  attempt(() => cleanupEmptyParents(activatedRoot, path.dirname(activatedRoot)));
+  for (const item of [...context.moved].reverse()) {
+    attempt(() => fs.renameSync(item.held, item.active));
   }
   if (context.previousManifestMoved) {
     attempt(() => fs.renameSync(
@@ -479,13 +562,22 @@ function rollbackInstall(context) {
     throw new Error('rollback incomplete for ' + context.targetName + ': ' + errors.join('; ')
       + '; recovery files retained at ' + context.transactionRoot);
   }
-  attempt(() => fs.rmSync(context.transactionRoot, { recursive: true, force: true }));
   attempt(() => cleanupEmptyParents(
-    path.dirname(context.transactionRoot),
+    context.transactionRoot,
     path.join(context.home, BACKUP_DIR, context.targetName),
   ));
   if (errors.length) throw new Error(`rollback incomplete for ${context.targetName}: ${errors.join('; ')}`);
   process.stdout.write(`  [ROLLBACK] ${context.targetName} restored previous installation\n`);
+}
+
+function backupReason(held, expectedHash) {
+  // Saves during staging can invalidate the plan. Verify the moved copy just before deleting it.
+  try {
+    if (fs.lstatSync(held).isDirectory() && hashTree(held, true) === expectedHash) return null;
+    return 'modified during installation';
+  } catch (error) {
+    return 'could not verify previous installation: ' + error.message;
+  }
 }
 
 function finalizeInstall(context) {
@@ -503,7 +595,9 @@ function finalizeInstall(context) {
     );
   }
   for (const item of context.moved) {
-    if (item.disposition === 'discard') {
+    const reason = item.disposition === 'backup' ? item.reason
+      : backupReason(item.held, context.manifestState.manifest.installedHashes[item.name]);
+    if (reason === null) {
       cleanup(
         () => fs.rmSync(item.held, { recursive: true, force: true }),
         `could not remove replaced managed Skill ${item.name}`,
@@ -511,7 +605,7 @@ function finalizeInstall(context) {
       process.stdout.write(`  [CLEAN] ${item.name} (${item.reason})\n`);
     } else {
       process.stdout.write(
-        `  [BACKUP] ${item.name} (${item.reason}) -> ${item.held.replace(/\\/g, '/')}\n`,
+        `  [BACKUP] ${item.name} (${reason}) -> ${item.held.replace(/\\/g, '/')}\n`,
       );
     }
   }
@@ -532,25 +626,25 @@ function finalizeInstall(context) {
 }
 
 function installTargets(sourceRoot, home, targetNames, version, dryRun) {
-  const contexts = targetNames.map((targetName) => (
-    prepareInstallContext(sourceRoot, home, targetName, version)
-  ));
-  for (const context of contexts) printInstallPlan(context);
-  if (dryRun) {
-    process.stdout.write('Dry run complete. No files were changed.\n');
-    return;
-  }
-
+  let contexts = [];
   const releases = [];
   try {
-    for (const targetName of targetNames) releases.push(acquireLock(home, targetName));
+    if (!dryRun) {
+      for (const targetName of targetNames) releases.push(acquireLock(home, targetName));
+    }
+    contexts = targetNames.map(targetName => prepareInstallContext(sourceRoot, home, targetName, version));
+    for (const context of contexts) printInstallPlan(context);
+    if (dryRun) {
+      process.stdout.write('Dry run complete. No files were changed.\n');
+      return;
+    }
     for (const context of contexts) stageInstall(context);
     for (const context of contexts) activateInstall(context);
     for (const context of contexts) finalizeInstall(context);
   } catch (error) {
     const rollbackErrors = [];
     for (const context of [...contexts].reverse()) {
-      if (!context.moved.length && !context.activated.length && !context.manifestWritten) {
+      if (!context.moved.length && !context.activated.length && !context.previousManifestMoved && !context.manifestWritten) {
         fs.rmSync(context.stageRoot, { recursive: true, force: true });
         cleanupEmptyParents(path.dirname(context.stageRoot), path.join(context.home, STAGING_DIR));
         continue;
@@ -664,10 +758,13 @@ function restoreBackup(home, targetName, backupId, skillName, dryRun) {
   const displacedRoot = path.join(home, BACKUP_DIR, targetName, `${id}-restore`);
   const activated = [];
   const displaced = [];
+  const stagedHashes = Object.create(null);
   try {
     fs.mkdirSync(stageRoot, { recursive: true });
     for (const name of names) {
-      fs.cpSync(path.join(snapshot.directory, name), path.join(stageRoot, name), { recursive: true });
+      const staged = path.join(stageRoot, name);
+      fs.cpSync(path.join(snapshot.directory, name), staged, { recursive: true });
+      stagedHashes[name] = hashTree(staged);
       maybeFail(`restore-stage:${targetName}:${name}`);
     }
     fs.mkdirSync(paths.skillsRoot, { recursive: true });
@@ -689,16 +786,14 @@ function restoreBackup(home, targetName, backupId, skillName, dryRun) {
     cleanupEmptyParents(path.dirname(stageRoot), path.join(home, STAGING_DIR, targetName));
     cleanupEmptyParents(path.dirname(displacedRoot), path.join(home, BACKUP_DIR, targetName));
   } catch (error) {
-    for (const item of [...activated].reverse()) {
-      fs.rmSync(item.active, { recursive: true, force: true });
+    try {
+      rollbackInstall({
+        home, targetName, stageRoot, transactionRoot: displacedRoot,
+        activated, moved: displaced, stagedHashes,
+      });
+    } catch (rollbackError) {
+      throw new Error(error.message + '; ' + rollbackError.message);
     }
-    for (const item of [...displaced].reverse()) {
-      if (fs.existsSync(item.held)) fs.renameSync(item.held, item.active);
-    }
-    fs.rmSync(stageRoot, { recursive: true, force: true });
-    fs.rmSync(displacedRoot, { recursive: true, force: true });
-    cleanupEmptyParents(path.dirname(stageRoot), path.join(home, STAGING_DIR));
-    cleanupEmptyParents(displacedRoot, path.join(home, BACKUP_DIR, targetName));
     throw error;
   } finally {
     release();
@@ -711,7 +806,7 @@ function restoreBackup(home, targetName, backupId, skillName, dryRun) {
 }
 
 function inspectManifest(sourceRoot, skillsRoot, targetName) {
-  const loaded = loadManifest(skillsRoot, targetName);
+  const loaded = loadManifest(skillsRoot, targetName, sourceRoot);
   const manifest = loaded.manifest;
   if (!manifest && loaded.state === 'missing') {
     return { state: 'UNMANAGED', version: '-', notes: [] };
@@ -738,12 +833,9 @@ function inspectManifest(sourceRoot, skillsRoot, targetName) {
       notes.push(`modified:${name}`);
     }
   }
-  if (sourceRoot && fs.existsSync(path.join(sourceRoot, 'skills'))) {
-    const sourceHash = hashTree(path.join(sourceRoot, 'skills'));
-    if (manifest.sourceTreeHash !== sourceHash) {
-      if (state === 'CURRENT') state = 'OUTDATED';
-      notes.push('source-tree-changed');
-    }
+  if (loaded.sourceChanged) {
+    if (state === 'CURRENT') state = 'OUTDATED';
+    notes.push('source-tree-changed');
   }
   // A branch name such as "main" says nothing about which commit was installed; the tree hash prefix does.
   const treeTag = manifest.sourceTreeHash ? `#${String(manifest.sourceTreeHash).slice(0, 8)}` : '';

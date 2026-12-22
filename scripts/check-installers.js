@@ -59,7 +59,7 @@ function smokeIncompleteRollback(tempRoot) {
   const vm = require('vm');
   // Load functions without the CLI entry point; inject only the failing I/O.
   const source = read('scripts/install-core.js').split('const options = parseArgs(process.argv.slice(2));')[0];
-  for (const failure of ['skill-restore', 'manifest-restore', 'active-cleanup']) {
+  for (const failure of ['skill-restore', 'manifest-restore', 'active-cleanup', 'false-negative']) {
     const home = path.join(tempRoot, 'rollback-' + failure);
     const skillsRoot = path.join(home, '.agents/skills');
     const transactionRoot = path.join(home, '.yan-dev-workflow-skills-backups/agents/snapshot');
@@ -79,18 +79,19 @@ function smokeIncompleteRollback(tempRoot) {
     const context = {
       home, targetName: 'agents', skillsRoot, transactionRoot, stageRoot,
       manifestWritten: false, previousManifestMoved: true,
-      activated: failure === 'active-cleanup' ? [{ active }] : [], moved: [{ active, held }],
+      activated: failure === 'active-cleanup' ? [{ name: 'yan-dev-doc', active }] : [], moved: [{ active, held }],
     };
     const blocked = Object.assign(new Error('simulated rollback I/O failure'), { code: 'EACCES' });
     const io = Object.assign({}, fs, {
+      existsSync(file) {
+        if (failure === 'false-negative' && (file === held || file === manifest)) return false;
+        return fs.existsSync(file);
+      },
       renameSync(from, to) {
         if ((failure === 'skill-restore' && from === held)
+          || (failure === 'active-cleanup' && from === active)
           || (failure === 'manifest-restore' && from === manifest)) throw blocked;
         return fs.renameSync(from, to);
-      },
-      rmSync(file, options) {
-        if (failure === 'active-cleanup' && file === active) throw blocked;
-        return fs.rmSync(file, options);
       },
     });
     let message = '';
@@ -100,6 +101,15 @@ function smokeIncompleteRollback(tempRoot) {
         process: { env: {}, stdout: { write() {} } }, testContext: context,
       }, { timeout: 5000 });
     } catch (error) { message = error.message; }
+    if (failure === 'false-negative') {
+      const restored = path.join(active, 'SKILL.md');
+      const restoredManifest = path.join(skillsRoot, '.yan-dev-workflow-skills.json');
+      if (message || !fs.existsSync(restored) || fs.readFileSync(restored, 'utf8') !== 'original user-modified Skill'
+          || !fs.existsSync(restoredManifest) || fs.readFileSync(restoredManifest, 'utf8') !== 'original manifest') {
+        fail('rollback skipped a recorded original after a false-negative existence check');
+      }
+      continue;
+    }
     if (!message.includes('rollback incomplete') || !message.includes(transactionRoot)) {
       fail('incomplete rollback must report its recovery directory: ' + failure);
     }
@@ -110,6 +120,232 @@ function smokeIncompleteRollback(tempRoot) {
     }
     if (failure !== 'manifest-restore' && fs.readFileSync(path.join(skillsRoot, '.yan-dev-workflow-skills.json'), 'utf8') !== 'original manifest') {
       fail('one restore failure must not stop other restoration attempts');
+    }
+  }
+}
+
+function smokeInstallTransactions(tempRoot) {
+  const source = path.join(tempRoot, 'tiny-source');
+  const home = path.join(tempRoot, 'transaction-home');
+  const skillsRoot = path.join(home, '.agents', 'skills');
+  const skill = path.join(skillsRoot, 'yan-test');
+  const manifestPath = path.join(skillsRoot, '.yan-dev-workflow-skills.json');
+  fs.mkdirSync(path.join(source, 'skills', 'yan-test'), { recursive: true });
+  fs.writeFileSync(path.join(source, 'skills', 'yan-test', 'SKILL.md'), '\ufefforiginal');
+  // Source hashing covers more than the files selected for deployment.
+  fs.writeFileSync(path.join(source, 'skills', 'README.md'), 'not a Skill');
+  fs.mkdirSync(path.join(source, 'skills', 'dev-doc'));
+  fs.writeFileSync(path.join(source, 'skills', 'dev-doc', 'SKILL.md'), 'legacy');
+  const core = (command, code = 0, preloader, args = []) => run(process.execPath, [
+    ...(preloader ? ['--require', preloader] : []),
+    'scripts/install-core.js', command, '--source', source, '--version', 'fixture', '--home', home, ...args,
+  ], { cwd: root }, 'installer transaction ' + command, code);
+  core('install');
+  core('install');
+  if (core('backups').stdout.includes('BACKUP\t')) fail('an unchanged reinstall should not create backups');
+
+  const saveActivated = path.join(tempRoot, 'save-after-activation.cjs');
+  fs.writeFileSync(saveActivated, `
+    const fs = require('fs'), path = require('path');
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      const result = rename(from, to);
+      if (to === ${JSON.stringify(skill)}) {
+        fs.renameSync = rename;
+        const restoring = process.argv[2] === 'restore';
+        fs.writeFileSync(path.join(to, restoring ? 'during-restore.txt' : 'during-rollback.txt'), 'new user edit');
+        process.env.DEV_WORKFLOW_SKILLS_FAILPOINT = restoring ? 'restore-activate:agents:yan-test' : 'manifest:agents';
+      }
+      return result;
+    };
+  `);
+  const interrupted = core('install', 1, saveActivated);
+  const firstBackup = core('backups').stdout;
+  const saved = findFile(backupRoot(home, targets[0]), 'during-rollback.txt');
+  if (!interrupted.stdout.includes('[ROLLBACK]') || !interrupted.stdout.includes('[BACKUP]')
+      || saved.length !== 1 || fs.readFileSync(saved[0], 'utf8') !== 'new user edit'
+      || !firstBackup.includes('yan-test')) fail('rollback discarded an edit made after activation');
+  core('status');
+
+  const snapshotId = firstBackup.split('\t')[2];
+  const restore = core('restore', 1, saveActivated, ['--backup', snapshotId]);
+  const restoredEdits = findFile(backupRoot(home, targets[0]), 'during-restore.txt');
+  const snapshots = core('backups').stdout.split(/\r?\n/).filter(line => line.startsWith('BACKUP\tagents\t'));
+  if (!restore.stderr.includes('restore-activate:agents:yan-test') || restoredEdits.length !== 1
+      || fs.readFileSync(restoredEdits[0], 'utf8') !== 'new user edit'
+      || !fs.existsSync(saved[0]) || snapshots.length !== 2) {
+    fail('restore rollback must keep the original snapshot and separately back up post-activation edits');
+  }
+  core('status');
+
+  // Interleave real user saves with the CLI at a deterministic rename boundary.
+  const hook = path.join(tempRoot, 'save-during-install.cjs');
+  fs.writeFileSync(hook, `
+    const fs = require('fs'), path = require('path');
+    const skill = ${JSON.stringify(skill)};
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (from === skill || to === skill) {
+        fs.mkdirSync(skill, { recursive: true });
+        fs.writeFileSync(path.join(skill, 'note.txt'), 'saved while installing');
+        fs.renameSync = rename;
+      }
+      return rename(from, to);
+    };
+  `);
+  const reinstalled = core('install', 0, hook);
+  const notes = findFile(backupRoot(home, targets[0]), 'note.txt');
+  if (!reinstalled.stdout.includes('[BACKUP] yan-test') || notes.length !== 1
+      || fs.readFileSync(notes[0], 'utf8') !== 'saved while installing') {
+    fail('install discarded a file saved during staging');
+  }
+  const readError = path.join(tempRoot, 'unreadable-backup.cjs');
+  fs.writeFileSync(readError, `
+    const fs = require('fs');
+    const read = fs.readFileSync;
+    fs.readFileSync = (file, ...args) => {
+      if (String(file).startsWith(${JSON.stringify(backupRoot(home, targets[0]))})) throw Error('read failure');
+      return read(file, ...args);
+    };
+  `);
+  const previousCopies = findFile(backupRoot(home, targets[0]), 'SKILL.md').length;
+  const unverified = core('install', 0, readError);
+  const held = findFile(backupRoot(home, targets[0]), 'SKILL.md');
+  if (!unverified.stdout.includes('[BACKUP] yan-test') || held.length !== previousCopies + 1
+      || held.some(file => fs.readFileSync(file, 'utf8') !== 'original')) {
+    fail('unable to verify a moved Skill must preserve the original contents');
+  }
+  core('status');
+  const manifestText = fs.readFileSync(manifestPath, 'utf8');
+  fs.renameSync(skill, path.join(tempRoot, 'previous-skill'));
+  // The first activation encounters a newly created nonempty directory, after moving the old manifest.
+  const aborted = core('install', 1, hook);
+  if (!aborted.stdout.includes('[ROLLBACK]') || !fs.existsSync(manifestPath)
+      || fs.readFileSync(manifestPath, 'utf8') !== manifestText
+      || fs.readFileSync(path.join(skill, 'note.txt'), 'utf8') !== 'saved while installing') {
+    fail('failure before the first activation must restore the old manifest and keep concurrent files');
+  }
+  if (!core('status', 2).stdout.includes('DRIFT')) fail('rollback should preserve managed status');
+
+  const extra = path.join(skillsRoot, 'user-owned');
+  fs.mkdirSync(extra);
+  fs.writeFileSync(path.join(extra, 'note.txt'), 'private');
+  for (const change of [
+    m => { m.sourceTreeHash = 'bad'; },
+    m => { delete m.sourceTreeHash; },
+    m => { m.managedSkills = []; },
+    m => { m.managedSkills = ['user-owned']; },
+    m => { m.managedSkills.push('user-owned'); },
+    m => { m.managedSkills.push('yan-test'); },
+    m => { m.installedHashes['yan-test'] = 'damaged'; },
+  ]) {
+    const manifest = JSON.parse(manifestText);
+    change(manifest);
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    const before = hashTree(home);
+    const status = core('status', 2);
+    const install = core('install', 1);
+    if (!status.stdout.includes('DRIFT') || !status.stdout.includes('invalid-managed-contract')
+        || !install.stderr.includes('invalid-managed-contract') || hashTree(home) !== before) {
+      fail('inconsistent manifest must be reported as drift and block installation without moving files');
+    }
+  }
+
+  // Repair the concurrent modification left by the rollback fixture before testing an upgrade.
+  fs.writeFileSync(manifestPath, manifestText);
+  core('install');
+  const transientSource = path.join(tempRoot, 'transient-source.cjs');
+  fs.writeFileSync(transientSource, `
+    const fs = require('fs'), path = require('path');
+    const copy = fs.cpSync;
+    fs.cpSync = (from, ...args) => {
+      const file = path.join(from, 'SKILL.md');
+      const original = fs.readFileSync(file);
+      fs.writeFileSync(file, '');
+      try { return copy(from, ...args); } finally { fs.writeFileSync(file, original); }
+    };
+  `);
+  const beforeTransient = hashTree(home);
+  if (!core('install', 1, transientSource).stderr.includes('source changed during staging')
+      || hashTree(home) !== beforeTransient) {
+    fail('staging a transient source edit must abort even if the source has already reverted');
+  }
+  const overwriteNormalized = path.join(tempRoot, 'overwrite-normalized.cjs');
+  fs.writeFileSync(overwriteNormalized, `
+    const fs = require('fs'), path = require('path');
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (file, ...args) => {
+      write(file, ...args);
+      if (typeof file === 'string' && path.basename(file) === 'SKILL.md') write(file, 'unexpected normalized bytes');
+    };
+  `);
+  const beforeOverwrite = hashTree(home);
+  core('install', 1, overwriteNormalized);
+  if (hashTree(home) !== beforeOverwrite) fail('a modified normalized Skill reached activation');
+
+  const overwriteAtRename = path.join(tempRoot, 'overwrite-at-rename.cjs');
+  fs.writeFileSync(overwriteAtRename, `
+    const fs = require('fs'), path = require('path');
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (to === ${JSON.stringify(skill)}) {
+        fs.renameSync = rename;
+        fs.writeFileSync(path.join(from, 'late-edit.txt'), 'edit at activation');
+      }
+      return rename(from, to);
+    };
+  `);
+  const previousInstall = hashTree(skillsRoot);
+  core('install', 1, overwriteAtRename);
+  const lateEdits = findFile(backupRoot(home, targets[0]), 'late-edit.txt');
+  if (hashTree(skillsRoot) !== previousInstall || lateEdits.length !== 1
+      || fs.readFileSync(lateEdits[0], 'utf8') !== 'edit at activation') {
+    fail('a change at activation must roll back and remain recoverable');
+  }
+  core('status');
+  const changeSource = path.join(tempRoot, 'change-source.cjs');
+  const second = path.join(source, 'skills', 'yan-second');
+  fs.writeFileSync(changeSource, `
+    const fs = require('fs'), path = require('path');
+    const copy = fs.cpSync;
+    fs.cpSync = (from, ...args) => {
+      const result = copy(from, ...args);
+      if (path.basename(from) === 'yan-test') {
+        const second = ${JSON.stringify(second)};
+        if (fs.existsSync(second)) fs.renameSync(second, ${JSON.stringify(path.join(tempRoot, 'retired'))});
+        else fs.mkdirSync(second);
+      }
+      return result;
+    };
+  `);
+  for (const action of ['add', 'remove']) {
+    const before = hashTree(home);
+    if (!core('install', 1, changeSource).stderr.includes('source changed during staging') || hashTree(home) !== before) {
+      fail('changing source directories during staging must abort before activation: ' + action);
+    }
+    if (!core('status', 2).stdout.includes('OUTDATED')) fail('an empty Skill changes the distribution');
+    core('install');
+    core('status');
+  }
+  fs.mkdirSync(second);
+  fs.writeFileSync(path.join(source, 'skills', 'yan-second', 'SKILL.md'), 'second');
+  if (!core('status', 2).stdout.includes('OUTDATED')) fail('a changed distribution should be upgradable');
+  core('install');
+  const complete = fs.readFileSync(manifestPath, 'utf8');
+  fs.renameSync(path.join(skillsRoot, 'yan-second'), path.join(tempRoot, 'missing-second'));
+  for (const replacement of [null, 'user-owned']) {
+    const manifest = JSON.parse(complete);
+    manifest.managedSkills = manifest.managedSkills.filter(name => name !== 'yan-second');
+    delete manifest.installedHashes['yan-second'];
+    if (replacement) {
+      manifest.managedSkills.push(replacement);
+      manifest.installedHashes[replacement] = hashTree(extra);
+    }
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    const before = hashTree(home);
+    if (!core('status', 2).stdout.includes('DRIFT') || !core('doctor').stdout.includes('agents\tDRIFT')
+        || !core('install', 1).stderr.includes('invalid-managed-contract') || hashTree(home) !== before) {
+      fail('an unchanged distribution must agree with the full set of managed Skills');
     }
   }
 }
@@ -166,6 +402,8 @@ function seedRemovedManagedSkill(home) {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     manifest.managedSkills.push('yan-removed-skill');
     manifest.installedHashes['yan-removed-skill'] = hashTree(removed);
+    // This fixture represents an earlier distribution that still contained the removed Skill.
+    manifest.sourceTreeHash = hashTree(skillsRoot);
     fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   }
 }
@@ -603,6 +841,21 @@ function smokeWindows(tempRoot) {
   if (!psBackups.stdout.includes('BACKUP\tagents\t')) {
     fail('install.ps1 did not route the backups command');
   }
+  for (const keep of ['5', '0']) {
+    const prune = run('powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'install.ps1', '-BackupPrune', '-Keep', keep, '-DryRun'],
+      { cwd: root, env: { ...process.env, USERPROFILE: psHome, HOME: psHome, DEV_WORKFLOW_SKILLS_SOURCE: root } },
+      'install.ps1 backup prune keep ' + keep);
+    if (prune.stdout.includes('[PLAN] agents/') !== (keep === '0')) fail('PowerShell lost -Keep ' + keep);
+  }
+  const backupsBeforeInvalidKeep = hashTree(backupRoot(psHome, targets[0]));
+  run('powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'install.ps1', '-BackupPrune', '-Keep', '0.4'],
+    { cwd: root, env: { ...process.env, USERPROFILE: psHome, HOME: psHome, DEV_WORKFLOW_SKILLS_SOURCE: root } },
+    'install.ps1 reject fractional backup count', 1);
+  if (!fs.existsSync(backupRoot(psHome, targets[0])) || hashTree(backupRoot(psHome, targets[0])) !== backupsBeforeInvalidKeep) {
+    fail('PowerShell rounded a fractional retention count and removed backups');
+  }
 }
 
 function smokePosix(tempRoot) {
@@ -693,6 +946,7 @@ cmdBytes.forEach((byte, index) => {
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-workflow-skills-installer-'));
 try {
+  smokeInstallTransactions(tempRoot);
   smokeIncompleteRollback(tempRoot);
   smokeSharedBoundary(tempRoot);
   if (process.platform === 'win32') smokeWindows(tempRoot);

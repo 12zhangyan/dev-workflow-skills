@@ -84,6 +84,11 @@ try {
   assert.equal(report(['--output', path.join(temp, 'not-created', 'report.json')], 0).valid, true);
   assert.equal(fs.existsSync(path.join(temp, 'not-created')), false);
   assert.equal(report(['--output', path.join(fixture, 'result.json')], 1).valid, false);
+  const linkedOutput = path.join(temp, 'linked-result.json');
+  fs.linkSync(path.join(fixture, 'input.txt'), linkedOutput);
+  assert(report(['--output', linkedOutput], 1).checks.some(check => check.id === 'result-path' && check.status === 'invalid'));
+  assert.equal(fs.readFileSync(linkedOutput, 'utf8'), 'original\n');
+  fs.unlinkSync(linkedOutput);
   report(['--case', 'missing-case'], 1);
   const noWrite = report(['--case', 'dev-doc-artifacts'], 1);
   assert(noWrite.checks.some(check => check.detail.includes('repeat with --allow-write')));
@@ -130,6 +135,8 @@ try {
     { coverage }, { test_run: true, coverage: { ...coverage, covered: 'false' } },
     { test_run: true, coverage: { ...coverage, target: 'two tokens' } },
     { test_run: { node_suite: true, expected_passes: 0 } },
+    { test_run: { node_suite: true, expected_passes: 2, expected_tests: ['one'] } },
+    { test_run: { node_suite: true, expected_passes: 2, expected_tests: ['one', 'one'] } },
   ]) {
     contract.assertions = assertions;
     assert(inspect(args, tools).checks.some(check => check.id === 'grader-config' && check.status === 'invalid'));

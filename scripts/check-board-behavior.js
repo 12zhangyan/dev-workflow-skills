@@ -388,7 +388,8 @@ try {
   const legacyData = path.join(legacy, 'data/changes.js');
   const legacyEntries = [
     { title: 'legacy', docPath: 'docs/legacy.md', background: 'preserved background', pinned: true, lifecycle: 'archived' },
-    { title: 'other', docPath: 'docs/other.md', solution: 'preserved solution' }
+    { title: 'other', docPath: 'docs/other.md', solution: 'preserved solution',
+      module: { name: 'old', todos: ['private-key-source'] }, priorStatusKeys: { extra: { stackTrace: 'private-key-history' } } }
   ];
   fs.writeFileSync(legacyData, 'const htmlChangelog=[];\nconst changes=' + JSON.stringify(legacyEntries) + ';\n');
   const legacyCommand = arg => {
@@ -400,6 +401,8 @@ try {
   assert(legacyCommand('--check-migration').includes('BOARD_DATA_MIGRATION_REQUIRED'), 'rich legacy entries must require migration');
   assert(fs.readFileSync(legacyData, 'utf8') === beforeMigration, 'migration detection must be read-only');
   legacyCommand('--migrate');
+  assert(!fs.readFileSync(legacyData, 'utf8').includes('private-key-'),
+    'legacy status keys must not serialize or retain nested execution fields');
   assert(legacyCommand('--check-migration').includes('BOARD_DATA_CURRENT'), 'migrated catalogs must not require migration again');
   assert(fs.readFileSync(legacyData + '.bak', 'utf8') === beforeMigration, 'migration must retain the original catalog backup');
   const migrated = new Function(fs.readFileSync(legacyData, 'utf8') + ';return changes')();
@@ -407,6 +410,26 @@ try {
   const legacyHolder = {};
   new Function('window', fs.readFileSync(path.join(legacy, migrated[0].detailPath), 'utf8'))(legacyHolder);
   assert(legacyHolder.BOARD_DETAILS[migrated[0].detailId].background === 'preserved background', 'migration must retain human detail');
+  const staleFile = path.join(legacy, migrated[0].detailPath);
+  const staleCatalog = fs.readFileSync(legacyData, 'utf8').replace('"pinned": true', '"pinned": true, "reviewCounts": {"todos": ["private-old"]}');
+  fs.writeFileSync(legacyData, staleCatalog);
+  assert(legacyCommand('--check-migration').includes('BOARD_DATA_MIGRATION_REQUIRED'), 'old catalog contains nested private fields');
+  legacyCommand('--migrate');
+  const staleDetail = legacyHolder.BOARD_DETAILS[migrated[0].detailId];
+  staleDetail.delivery = { plan: { changeList: ['private-old'] },
+    review: { events: [{ eventId: 'old', findings: [{ id: 'IM-1', stackTrace: 'private-old' }] }] } };
+  fs.writeFileSync(staleFile, 'window.BOARD_DETAILS = ' + JSON.stringify(legacyHolder.BOARD_DETAILS) + ';');
+  assert(legacyCommand('--check-migration').includes('BOARD_DATA_MIGRATION_REQUIRED'), 'old details contain nested private fields');
+  fs.copyFileSync(path.join(ROOT, 'project-html/build.js'), path.join(legacy, 'build.js'));
+  for (const args of [[], ['--standalone', migrated[0].docPath]]) {
+    const result = spawnSync(process.execPath, [path.join(legacy, 'build.js'), ...args], { encoding: 'utf8' });
+    assert(result.status === 1 && result.stderr.includes('BOARD_DATA_MIGRATION_REQUIRED'), 'build must refuse stale private fields');
+  }
+  legacyCommand('--migrate');
+  const cleanedDetail = fs.readFileSync(staleFile, 'utf8');
+  assert(legacyCommand('--check-migration').includes('BOARD_DATA_CURRENT') && cleanedDetail.includes('preserved background')
+    && cleanedDetail.includes('IM-1') && !cleanedDetail.includes('private-old') && !fs.readFileSync(legacyData, 'utf8').includes('private-old'),
+    'migrating split data must retain human fields and clean derived search text');
   fs.writeFileSync(input, JSON.stringify({ entry: { title: 'new', docPath: 'docs/new.md' }, detail: { solution: 'new solution' } }));
   legacyCommand(input);
   assert(new Function(fs.readFileSync(legacyData, 'utf8') + ';return changes.length')() === 3, 'publishing after migration must retain old entries and append the new one');
@@ -417,6 +440,7 @@ try {
   fs.mkdirSync(path.join(buildProject, 'docs'), { recursive: true });
   fs.mkdirSync(path.join(buildProject, 'design'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'project-html/build.js'), path.join(buildProject, 'project-html/build.js'));
+  fs.copyFileSync(path.join(ROOT, 'project-html/board-add.js'), path.join(buildProject, 'project-html/board-add.js'));
   fs.copyFileSync(path.join(ROOT, 'skills/yan-dev-doc/assets/board/data/changes.js'), path.join(buildProject, 'project-html/data/changes.js'));
   fs.writeFileSync(path.join(buildProject, 'docs/INDEX.md'), '# team index\n');
   fs.writeFileSync(path.join(buildProject, 'design/old-plan.md'), '# legacy plan\n');
@@ -440,6 +464,80 @@ try {
   };
   const invokeBoard = (directory, arg, extra = []) => spawnSync(process.execPath,
     [...extra, path.join(directory, 'board-add.js'), arg], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  // An older catalog or a lost pair of pointers cannot authorize replacing a surviving detail.
+  for (const identity of ['explicit', 'auto', 'derived', 'legacy-custom']) {
+    const board = createBoard('orphan-history-' + identity);
+    const data = path.join(board, 'data/changes.js');
+    const input = path.join(board, 'entry.json');
+    const entry = { title: 'recovered', docPath: 'docs/a.md' };
+    if (identity === 'explicit') entry.deliveryId = 'DLV-A';
+    if (identity === 'derived') entry.deliveryId = require(path.join(board, 'board-add.js')).deliveryIdOf(entry);
+    fs.writeFileSync(input, JSON.stringify({ entry, detail: { delivery: { review: { events: [{ eventId: 'kept' }] } } } }));
+    assert(invokeBoard(board, input).status === 0, 'publish history before catalog loss');
+    // Early split boards used a path-based filename before deliveries had IDs.
+    // Assigning a custom ID later preserved that file and its review history.
+    const published = fs.readFileSync(data, 'utf8');
+    const catalog = identity === 'legacy-custom'
+      ? published.replace(/"deliveryId":\s*"DLV-[A-F0-9]+"/, '"deliveryId": "DLV-OLD"')
+      : published;
+    const backup = fs.readFileSync(data + '.bak', 'utf8');
+    const { detailId, detailPath, ...damaged } = new Function(catalog + ';return changes[0]')();
+    if (identity === 'legacy-custom') assert(damaged.deliveryId === 'DLV-OLD', 'fixture must retain the original path-based detail');
+    const detail = path.join(board, detailPath);
+    const history = fs.readFileSync(detail, 'utf8');
+    const retry = { ...entry, deliveryId: damaged.deliveryId };
+    if (identity === 'derived') delete retry.deliveryId;
+    const republish = path.join(board, 'retry.json');
+    fs.writeFileSync(republish, JSON.stringify({ entry: retry }));
+    const migration = row => ['const htmlChangelog=[];\nconst changes=' + JSON.stringify([row]) + ';', '--migrate'];
+    const commands = [[backup, republish], migration(damaged)];
+    if (identity === 'legacy-custom') {
+      commands.push(migration({ ...damaged, searchText: undefined }), migration({ ...damaged, docPath: 'docs/moved.md' }));
+    }
+    if (identity === 'auto' || identity === 'legacy-custom') {
+      const moved = path.join(board, 'moved.json');
+      fs.writeFileSync(moved, JSON.stringify({ entry: { ...retry, docPath: 'docs/moved.md' } }));
+      commands.push([backup, moved]);
+    }
+    for (const [source, command] of commands) {
+      fs.writeFileSync(data, source);
+      const result = invokeBoard(board, command);
+      assert(result.status === 1 && result.stderr.includes('BOARD_DETAIL_CONFLICT'), identity + ' history detached by ' + command);
+      assert(fs.readFileSync(data, 'utf8') === source && fs.readFileSync(data + '.bak', 'utf8') === backup &&
+        fs.readFileSync(detail, 'utf8') === history && fs.readdirSync(path.dirname(detail)).join() === detailId + '.js',
+        'a detail conflict must preserve catalog, backup and history without creating a replacement');
+    }
+    fs.writeFileSync(data, catalog);
+    assert(invokeBoard(board, republish).status === 0 && fs.readFileSync(detail, 'utf8') === history,
+      'restoring the original registration should allow updates without losing history');
+  }
+  // A completely different filename cannot identify an old delivery after a move.
+  // Leave unrelated scripts alone and keep registered records independently writable.
+  {
+    const board = createBoard('unregistered-custom');
+    const data = path.join(board, 'data/changes.js');
+    const dir = path.join(board, 'data/details');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'notes.js'), 'throw Error("not a detail");');
+    const publish = (id, extra = {}) => {
+      const file = path.join(board, id + '.json');
+      fs.writeFileSync(file, JSON.stringify({ entry: { title: id, docPath: id + '.md', ...extra } }));
+      return invokeBoard(board, file);
+    };
+    assert(publish('registered').status === 0 && publish('old', { detailId: 'archived', solution: 'keep' }).status === 0,
+      'unrelated scripts must not block board publications');
+    const original = fs.readFileSync(data, 'utf8');
+    const kept = fs.readFileSync(path.join(dir, 'archived.js'), 'utf8');
+    fs.copyFileSync(data + '.bak', data);
+    assert(publish('registered', { status: '进行中' }).status === 0, 'registered updates remain possible');
+    const snapshot = fs.readFileSync(data, 'utf8');
+    const conflict = publish('moved', { deliveryId: 'DLV-LATER' });
+    assert(conflict.status === 1 && conflict.stderr.includes('BOARD_DETAIL_CONFLICT') &&
+      fs.readFileSync(data, 'utf8') === snapshot && fs.readFileSync(path.join(dir, 'archived.js'), 'utf8') === kept,
+      'a custom detail left behind by a catalog restore must be reconciled before creating a new detail');
+    fs.writeFileSync(data, original);
+    assert(publish('moved', { deliveryId: 'DLV-LATER' }).status === 0, 'restoring registration must unblock new details');
+  }
   // Reproduce a non-writable backup, then interrupt only the final catalog replacement.
   const rollback = createBoard('rollback');
   const rollbackInput = path.join(rollback, 'review.json');
@@ -754,6 +852,41 @@ try {
   sample([{ docPath: 'docs/旧 版.md', title: 'DLV-DESCRIPTION' }, ...['reading', 'biz', 'bug'].map(kind =>
     ({ kind, deliveryId: 'DLV-OTHER', docPath: 'docs/other.md' }))]);
   assert(lookupResult(sampleCatalog, '--path', 'docs/旧 版.md').status === 'matched', 'legacy plan paths must remain usable without a deliveryId');
+  // Lookup precedes migration. A concurrent rename and reuse must not redirect that review.
+  const upgrade = createBoard('review-during-migration');
+  const upgradeData = path.join(upgrade, 'data/changes.js');
+  const upgradeWrite = payload => {
+    const file = path.join(upgrade, 'review.json');
+    fs.writeFileSync(file, JSON.stringify(payload));
+    return invokeBoard(upgrade, file);
+  };
+  fs.writeFileSync(upgradeData, 'const htmlChangelog=[];\nconst changes=[{"title":"A","docPath":"a.md","background":"original"}];');
+  const initial = lookupResult(upgradeData, '--path', 'a.md');
+  const pending = { requireExisting: true, entry: { deliveryId: initial.deliveryId, sourceDocPath: initial.docPath }, detail: reviewEvent };
+  assert(invokeBoard(upgrade, '--migrate').status === 0, 'old plan should migrate');
+  const owner = lookupResult(upgradeData, '--path', 'a.md');
+  assert(upgradeWrite(pending).status === 0, 'pre-migration selectors must still match the original plan');
+  assert(upgradeWrite({ entry: { deliveryId: owner.deliveryId, docPath: 'moved.md' } }).status === 0 &&
+    upgradeWrite({ entry: { title: 'B', deliveryId: 'DLV-B', docPath: 'a.md' } }).status === 0, 'concurrent move and reuse');
+  const beforeRetry = fs.readFileSync(upgradeData, 'utf8');
+  const rejectedRetry = upgradeWrite(pending);
+  assert(rejectedRetry.status === 1 && rejectedRetry.stderr.includes('BOARD_TARGET_CONFLICT') &&
+    fs.readFileSync(upgradeData, 'utf8') === beforeRetry, 'a review from before migration followed a reused path');
+  assert(initial.deliveryId === owner.deliveryId && initial.deliveryId, 'lookup must carry the ID assigned by migration');
+  fs.writeFileSync(upgradeData, beforeRetry.replace(/"deliveryId":\s*"DLV-B",?/, ''));
+  assert(invokeBoard(upgrade, '--check-migration').stdout.includes('BOARD_DATA_MIGRATION_REQUIRED'),
+    'a split delivery without a stable ID still needs migration');
+  // Skipping migration on a split catalog used to give A the ID of its destination
+  // and let a new record at the old path accept a pending review of A.
+  const unnumbered = beforeRetry.replace(/"deliveryId":\s*"DLV-[A-Z0-9]+",?/, '');
+  fs.writeFileSync(upgradeData, unnumbered);
+  const oldSelector = lookupResult(upgradeData, '--path', 'moved.md');
+  const moveEntry = { entry: { sourceDocPath: 'moved.md', docPath: 'next.md' } };
+  const unguarded = upgradeWrite(moveEntry);
+  assert(unguarded.status === 1 && unguarded.stderr.includes('BOARD_DATA_MIGRATION_REQUIRED') &&
+    fs.readFileSync(upgradeData, 'utf8') === unnumbered, 'an unnumbered plan must be migrated before it can move');
+  assert(invokeBoard(upgrade, '--migrate').status === 0 && upgradeWrite(moveEntry).status === 0 &&
+    lookupResult(upgradeData, '--path', 'next.md').deliveryId === oldSelector.deliveryId, 'moving a migrated plan preserves its original ID');
   for (const args of [['--path', 'docs/log.md'], ['--id', 'DLV-DESCRIPTION'], ['--id', 'DLV-OTHER']]) {
     assert(lookupResult(sampleCatalog, ...args).status === 'missing', 'unrelated text or kind should not match');
   }
@@ -805,6 +938,17 @@ try {
   const readReviewFiles = () => [reviewData, reviewData + '.bak', ...reviewRecords().map(row => path.join(reviewBoard, row.detailPath))]
     .map(file => fs.readFileSync(file, 'utf8')).join('\0');
   const movedSnapshot = readReviewFiles();
+  for (const entry of [
+    { title: 'unrelated new plan', docPath: 'docs/plan.md' },
+    { deliveryId: planId, docPath: 'docs/b.md' },
+    { deliveryId: 'DLV-NEW', docPath: 'docs/moved.md' },
+    { title: 'stale move', sourceDocPath: 'docs/plan.md', docPath: 'docs/new.md' },
+    { sourceDocPath: 'docs/b.md', docPath: 'docs/moved.md' }
+  ]) {
+    const result = reviewPublish({ entry });
+    assert(result.status === 1 && result.stderr.includes('BOARD_TARGET_CONFLICT'), 'a plan write must reject colliding identifiers: ' + JSON.stringify(entry));
+    assert(readReviewFiles() === movedSnapshot, 'a rejected plan update changed a dossier');
+  }
   for (const [entry, code] of [
     [{ sourceDocPath: 'docs/plan.md' }, 'BOARD_TARGET_NOT_FOUND'],
     [{ deliveryId: planId, sourceDocPath: 'docs/b.md' }, 'BOARD_TARGET_CONFLICT'],
@@ -824,6 +968,48 @@ try {
   assert(matched.status === 'matched' && reviewPublish({ requireExisting: true, entry: {
     deliveryId: matched.deliveryId, sourceDocPath: matched.docPath, reviewState: 'verified',
   } }).status === 0 && reviewRecords()[0].reviewState === 'verified', 'consistent identity must update only the intended plan');
+
+  const originalFile = path.join(reviewBoard, reviewRecords()[0].detailPath);
+  const originalDetail = fs.readFileSync(originalFile, 'utf8');
+  const reviewedSnapshot = readReviewFiles();
+  const duplicateEvents = [{ eventId: 'one', summary: 'keep' }, { eventId: 'one', conclusion: 'ok' }];
+  for (const events of [[{ summary: 'missing ID' }], [{ eventId: 'loop:2' }, { eventId: '  ' }], [{ eventId: 42 }], duplicateEvents, null, {}]) {
+    const result = reviewPublish({ requireExisting: true, entry: { deliveryId: planId }, detail: { delivery: { review: { events } } } });
+    assert(result.status === 1 && result.stderr.includes('BOARD_ENTRY_INVALID'), 'malformed review events must be rejected');
+    assert(readReviewFiles() === reviewedSnapshot, 'malformed event patch replaced review history');
+  }
+  const freshEvent = { requireExisting: true, entry: { deliveryId: planId }, detail: { delivery: { review: { events: [{ eventId: 'loop:2' }] } } } };
+  const brokenHistory = events => 'window.BOARD_DETAILS = ' + JSON.stringify({
+    [reviewRecords()[0].detailId]: { delivery: { review: { events } } }
+  }) + ';';
+  for (const broken of [originalDetail.replace(reviewRecords()[0].detailId, 'other-detail'),
+    brokenHistory(duplicateEvents[0]), brokenHistory(duplicateEvents), null]) {
+    if (broken) fs.writeFileSync(originalFile, broken);
+    else fs.unlinkSync(originalFile);
+    const before = [reviewData, reviewData + '.bak'].map(file => fs.readFileSync(file, 'utf8'));
+    for (const result of [invokeBoard(reviewBoard, '--check-migration'), reviewPublish(freshEvent), invokeBoard(reviewBoard, '--migrate')]) {
+      assert(result.status === 1 && result.stderr.includes('BOARD_DETAIL_INVALID'), 'an unreadable split detail must block migration and publication');
+    }
+    assert(before[0] === fs.readFileSync(reviewData, 'utf8') && before[1] === fs.readFileSync(reviewData + '.bak', 'utf8'),
+      'broken detail must leave catalog and backup untouched');
+    assert(broken ? fs.readFileSync(originalFile, 'utf8') === broken : !fs.existsSync(originalFile), 'missing or mismatched detail was overwritten');
+    fs.writeFileSync(originalFile, originalDetail);
+  }
+  assert(reviewPublish(freshEvent).status === 0 && fs.readFileSync(originalFile, 'utf8').includes('loop:1'), 'recovered dossier must retain earlier events');
+  assert(reviewPublish({ entry: { deliveryId: 'DLV-NEW', docPath: 'docs/plan.md', title: 'separate plan' } }).status === 0,
+    'a fresh explicit identity may reuse a vacated path');
+  assert(reviewPublish({ entry: { docPath: 'docs/plan.md', title: 'separate plan updated' } }).status === 0 &&
+    reviewRecords()[3].title === 'separate plan updated' && reviewRecords()[0].docPath === 'docs/moved.md',
+    'a path-only update must prefer its current owner over a stale generated ID');
+  const legacyOwner = fs.readFileSync(reviewData, 'utf8').replace(/"deliveryId":\s*"DLV-NEW",?/, '');
+  fs.writeFileSync(reviewData, legacyOwner);
+  const conflict = reviewPublish({ entry: { docPath: 'docs/plan.md', title: 'legacy owner' } });
+  assert(conflict.status === 1 && conflict.stderr.includes('BOARD_TARGET_CONFLICT') && fs.readFileSync(reviewData, 'utf8') === legacyOwner,
+    'a path-only update cannot assign a legacy record a generated ID that already belongs to another record');
+  const beforeConflict = readReviewFiles();
+  const migrationConflict = invokeBoard(reviewBoard, '--migrate');
+  assert(migrationConflict.status === 1 && migrationConflict.stderr.includes('BOARD_TARGET_CONFLICT') && readReviewFiles() === beforeConflict,
+    'migration must not give a legacy record the ID of a moved delivery');
 
   // Outside an installed skill tree, the maintained shared root must win over stale legacy host copies.
   const bootstrapHome = path.join(temp, 'bootstrap-home');
@@ -904,20 +1090,32 @@ try {
     const slugRoot = path.join(temp, 'slug-project');
     const slugBoard = path.join(slugRoot, 'project-html');
     fs.mkdirSync(path.join(slugBoard, 'data'), { recursive: true });
-    for (const file of ['board-add.js', 'build.js']) fs.copyFileSync(path.join(ROOT, 'project-html', file), path.join(slugBoard, file));
+    for (const file of ['board-add.js', 'build.js', 'css/board.css', 'js/board.js']) {
+      fs.mkdirSync(path.dirname(path.join(slugBoard, file)), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, 'project-html', file), path.join(slugBoard, file));
+    }
     fs.writeFileSync(path.join(slugBoard, 'data/changes.js'), 'const htmlChangelog=[];\nconst changes=[];\n');
+    let publication = 0;
     const publishSlug = (entry, detail = {}) => {
-      const input = path.join(slugRoot, 'entry.json');
-      fs.writeFileSync(input, JSON.stringify({ entry, detail }));
+      const input = path.join(slugRoot, `entry-${++publication}.json`);
+      fs.writeFileSync(input, JSON.stringify({ entry, detail }), { flag: 'wx' });
       return spawnSync(process.execPath, [path.join(slugBoard, 'board-add.js'), input], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
     };
-    const titles = ['Abc', 'abc', '修复 #123 导出 100% 失败', '长'.repeat(260)];
+    const titles = ['Abc', 'abc', '修复 #123 导出 100% 失败', '长'.repeat(260), 'Same', 'Same', 'Old', 'Old'];
     const nestedPlan = 'docs/work/Book #123 (draft)/plan.md';
     const nestedApi = 'docs/work/Book #123 (draft)/api/contract.openapi.yaml';
     titles.forEach((title, index) => {
+      if (index >= 6) {
+        const result = publishSlug({ kind: 'reading', service: 's', module: 'm', title, date: '2026-11-0' + index, status: '进行中' });
+        assert(result.status === 0, 'reading without a document path should publish: ' + result.stderr);
+        return;
+      }
       const docPath = index === 2 ? nestedPlan : `docs/slug-${index}.md`;
       const api = index === 2 ? { apiSpecPath: nestedApi, apiIndexPath: 'docs/apifox/INDEX.md' } : {};
-      const result = publishSlug({ service: 's', module: 'm', title, date: '2026-11-01', docPath, ...api });
+      const result = publishSlug({ service: 's', module: 'm', title, date: '2026-11-01', docPath, ...api, status: '进行中',
+        reviewCounts: { open: 1, todos: ['agent-private'] }, keyImpl: [{ title: 'section', codeLocation: 'agent-private' }] },
+        { delivery: { plan: { summary: 'human-' + index, changeList: ['agent-private'] },
+          review: { events: [{ eventId: 'loop:1', findings: [{ id: 'IM-1', stackTrace: 'agent-private' }] }] } } });
       assert(result.status === 0, 'slug fixture should publish: ' + result.stderr);
     });
     const built = spawnSync(process.execPath, [path.join(slugBoard, 'build.js')], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
@@ -927,6 +1125,68 @@ try {
       'case-only title differences must not share a detail page file: ' + pageFiles.join(','));
     assert(pageFiles.every(name => name.length <= 100), 'detail page file names must stay bounded');
     const slugData = new Function(fs.readFileSync(path.join(slugBoard, 'data/changes.js'), 'utf8') + ';return changes')();
+    const both = slugData.slice(4, 6);
+    const secondPage = fs.readFileSync(path.join(slugBoard, 'pages/s-m-Same-1.html'), 'utf8');
+    const secondDetail = fs.readFileSync(path.join(slugBoard, both[1].detailPath), 'utf8');
+    assert(![secondPage, secondDetail, JSON.stringify(both[1])].some(value => value.includes('agent-private')),
+      'nested Agent-only fields must stay out of the catalog, search text, detail and built page');
+    assert(secondPage.includes('human-5') && secondDetail.includes('IM-1') && both[1].reviewCounts.open === 1,
+      'filters must preserve adjacent human-readable fields');
+    let stored = JSON.stringify({ 's::m::2026-11-01::Same': '已完成' });
+    const page = { console, document: lazyContext.document, DETAIL_PAGE: true, localStorage: { getItem() { return stored; } } };
+    page.window = page;
+    vm.createContext(page);
+    vm.runInContext(secondPage.match(/<script>(const changes = \[[\s\S]*?)<\/script>/)[1], page);
+    vm.runInContext(source, page);
+    assert(vm.runInContext('effStatus(changes[0])', page) === '进行中',
+      'a generated detail page must not resurrect ambiguous legacy overrides from localStorage');
+    const openBoard = changes => {
+      const ctx = { changes, htmlChangelog: [], console, document: lazyContext.document,
+        localStorage: { getItem() { return stored; }, setItem(key, value) { stored = value; } } };
+      ctx.window = ctx;
+      vm.createContext(ctx);
+      for (const row of changes) if (row.detailPath) vm.runInContext(fs.readFileSync(path.join(slugBoard, row.detailPath), 'utf8'), ctx);
+      vm.runInContext(source, ctx);
+      return ctx;
+    };
+    const same = openBoard(both);
+    same.pick(1);
+    assert(lazyElement('main').innerHTML.includes('human-5') && lazyElement('main').innerHTML.includes('href="pages/s-m-Same-1.html"'),
+      'opening a duplicate title must link to the exact page produced for the second record');
+    same.cycleStatus();
+    const refreshed = openBoard([...both].reverse());
+    assert(refreshed.effStatus(both[0]) === '进行中' && refreshed.effStatus(both[1]) === '已完成',
+      'only the selected record may change status, even after reload and reordering');
+    refreshed.setScope('all');
+    refreshed.toggleOpen();
+    assert((lazyElement('main').innerHTML.match(/class="idx-title"/g) || []).length === 1,
+      'the unfinished filter must retain the other record');
+    const renamed = [{ ...both[0], title: 'New' }, both[1]];
+    stored = JSON.stringify({ 's::m::2026-11-01::Same': '已完成' });
+    assert(openBoard([both[0]]).effStatus(both[0]) === '已完成', 'a unique legacy status should migrate');
+    openBoard(both);
+    const movedBoard = openBoard(renamed);
+    assert(movedBoard.effStatus(renamed[0]) === '已完成' && movedBoard.effStatus(renamed[1]) === '进行中',
+      'renaming a previously unique entry must not transfer its status to another entry');
+    stored = JSON.stringify({ 's::m::2026-11-01::Same': '已完成' });
+    openBoard(both);
+    assert(openBoard(renamed).effStatus(renamed[1]) === '进行中', 'an ambiguous old status cannot become valid after a rename');
+    const openPage = (slug, dir = 'pages') => {
+      const html = fs.readFileSync(path.join(slugBoard, dir, slug + '.html'), 'utf8');
+      const ctx = { console, document: lazyContext.document, DETAIL_PAGE: true, localStorage: same.localStorage };
+      ctx.window = ctx;
+      vm.createContext(ctx);
+      vm.runInContext(html.match(/<script>(const changes = \[[\s\S]*?)<\/script>/)[1], ctx);
+      vm.runInContext(source, ctx);
+      ctx.pick(0);
+      return ctx;
+    };
+    openPage('s-m-Old-1').cycleStatus();
+    const readings = openBoard(slugData.slice(6));
+    assert(vm.runInContext('effStatus(changes[0])', openPage('s-m-Old')) === '进行中'
+      && vm.runInContext('effStatus(changes[0])', openPage('s-m-Old-1')) === '已完成'
+      && readings.effStatus(slugData[6]) === '进行中' && readings.effStatus(slugData[7]) === '已完成',
+      'reading pages without docPath must use the same distinct identities as the index');
     const boardSlugs = slugData.map(entry => context.slugOf(entry));
     assert(boardSlugs.every(slug => pageFiles.includes(slug + '.html') || pageFiles.includes(slug + '-1.html')),
       'board.js slug rules must match the file names build.js generates: ' + boardSlugs.join(','));
@@ -956,13 +1216,92 @@ try {
     const movedData = new Function(fs.readFileSync(path.join(slugBoard, 'data/changes.js'), 'utf8') + ';return changes')();
     assert(movedData[2].docPath === 'docs/renamed.md', 'docPath supplied for an existing dossier must replace the old path');
 
+    const catalogFile = path.join(slugBoard, 'data/changes.js');
+    const rows = () => new Function(fs.readFileSync(catalogFile, 'utf8') + ';return changes')();
+    const reading = { kind: 'reading', title: 'reader', status: '进行中' };
+    assert(publishSlug({ ...reading, docPath: 'a.md' }).status === 0 &&
+      publishSlug({ ...reading, sourceDocPath: 'a.md', docPath: 'b.md' }).status === 0, 'reading rename');
+    const beforeReuse = openBoard(rows().slice(-1));
+    beforeReuse.pick(0);
+    beforeReuse.cycleStatus();
+    assert(publishSlug({ ...reading, sourceDocPath: 'b.md', docPath: 'c.md' }).status === 0 &&
+      publishSlug({ ...reading, docPath: 'b.md' }).status === 0, 'reuse a moved reading path');
+    const reused = rows().slice(-2);
+    const afterReuse = openBoard(reused);
+    assert(afterReuse.effStatus(reused[0]) === '已完成' && afterReuse.effStatus(reused[1]) === '进行中',
+      'a reading status must follow the stable detail identity after path reuse');
+
     // A legacy rich record must stop the write before any detail file is created.
     const detailsBefore = fs.readdirSync(path.join(slugBoard, 'data/details')).length;
-    const catalogFile = path.join(slugBoard, 'data/changes.js');
     fs.writeFileSync(catalogFile, fs.readFileSync(catalogFile, 'utf8').replace('const changes = [', 'const changes = [\n  {"title":"legacy","date":"2026-01-01","background":"rich legacy body"},'));
     const blocked = publishSlug({ service: 's', module: 'm', title: 'after legacy', date: '2026-11-02', docPath: 'docs/after.md' });
     assert(blocked.status === 1 && blocked.stderr.includes('--migrate'), 'legacy records must point at --migrate: ' + blocked.stderr);
     assert(fs.readdirSync(path.join(slugBoard, 'data/details')).length === detailsBefore, 'a refused write must not leave an orphan detail file');
+    const legacyRows = rows().slice(1);
+    const oldHistory = path.join(slugBoard, legacyRows.at(-2).detailPath);
+    const historyBytes = fs.readFileSync(oldHistory);
+    legacyRows.push({ ...reading, docPath: 'a.md' });
+    const writeRows = () => fs.writeFileSync(catalogFile, 'const htmlChangelog=[];\nconst changes=' + JSON.stringify(legacyRows) + ';');
+    writeRows();
+    const unsafeUpdate = publishSlug({ ...reading, docPath: 'a.md' }, { background: 'overwrite' });
+    assert(unsafeUpdate.status === 1 && historyBytes.equals(fs.readFileSync(oldHistory)),
+      'updating an unsplit record must not overwrite another record with the same derived detailId');
+    for (const row of legacyRows.slice(6, 8)) {
+      delete row.detailId;
+      delete row.detailPath;
+    }
+    writeRows();
+    for (const dir of ['pages', 'exports']) {
+      stored = '{}';
+      const args = dir === 'pages' ? [] : ['--standalone', 's-m-Old-1'];
+      const generated = spawnSync(process.execPath, [path.join(slugBoard, 'build.js'), ...args], { encoding: 'utf8', windowsHide: true });
+      assert(generated.status === 0, 'legacy reading build: ' + generated.stderr);
+      openPage('s-m-Old-1', dir).cycleStatus();
+      const legacyIndex = openBoard(legacyRows);
+      assert(legacyIndex.effStatus(legacyRows[6]) === '进行中' && legacyIndex.effStatus(legacyRows[7]) === '已完成',
+        'unsplit single pages and the index must agree on the owner of a status');
+    }
+    // Open v45 on older data. Do not reopen the browser between migration,
+    // a move and reuse of the entire original path and display metadata.
+    const oldRows = [
+      { title: 'Shared', docPath: 'docs/a #1.md' },
+      { title: 'NoPath' },
+      { title: 'NoPathReading', kind: 'reading' },
+      { title: 'WithPath', kind: 'reading', docPath: 'prior.md' },
+      { ...slugData[0], deliveryId: undefined }
+    ].map(row => ({ service: 's', module: 'm', date: '2026-11-01', status: '进行中', ...row }));
+    fs.writeFileSync(catalogFile, 'const htmlChangelog=[];\nconst changes=' + JSON.stringify(oldRows) + ';');
+    const incomplete = invokeBoard(slugBoard, '--migrate');
+    assert(incomplete.status === 1 && incomplete.stderr.includes('BOARD_DETAIL_CONFLICT') && historyBytes.equals(fs.readFileSync(oldHistory)),
+      'migrating a partial catalog must not detach earlier histories');
+    // Reconcile every surviving file before exercising the mixed-format migration.
+    oldRows.push(...movedData.slice(1), ...reused);
+    fs.writeFileSync(catalogFile, 'const htmlChangelog=[];\nconst changes=' + JSON.stringify(oldRows) + ';');
+    stored = '{}';
+    const prior = openBoard(oldRows);
+    oldRows.forEach((row, index) => { prior.pick(index); prior.cycleStatus(); });
+    assert(invokeBoard(slugBoard, '--migrate').status === 0, 'mixed old status fixture must migrate');
+    assert(publishSlug({ deliveryId: rows()[0].deliveryId, docPath: 'docs/new.md', title: 'Moved' }).status === 0 &&
+      publishSlug({ ...oldRows[0], deliveryId: 'DLV-NEXT' }).status === 0, 'move and reuse before first reload');
+    assert(invokeBoard(slugBoard, '--migrate').status === 0, 'migration should be repeatable');
+    const upgraded = rows().reverse();
+    const reopened = openBoard(upgraded);
+    assert(reopened.effStatus(upgraded[0]) === '进行中', 'a replacement must not claim an old local status');
+    for (const row of upgraded.slice(1)) {
+      assert(reopened.effStatus(row) === '已完成', 'assigning IDs must preserve the local status of ' + row.title);
+    }
+    assert(Object.keys(JSON.parse(stored)).length === oldRows.length, 'each prior status must be consumed once');
+    const oldStatus = JSON.stringify({ 's::m::2026-11-01::Shared': '已完成' });
+    stored = oldStatus;
+    const v44 = openBoard(upgraded);
+    assert(v44.effStatus(upgraded[0]) === '进行中' && stored === '{}',
+      'a v44 status from before a rename must not transfer to the replacement');
+    stored = oldStatus;
+    const rebuilt = spawnSync(process.execPath, [path.join(slugBoard, 'build.js'), '--standalone', 's-m-Shared'],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    assert(rebuilt.status === 0, 'export migrated replacement: ' + rebuilt.stderr);
+    assert(vm.runInContext('effStatus(changes[0])', openPage('s-m-Shared', 'exports')) === '进行中',
+      'a replacement page must also reject a reused v44 key');
   }
 
   // Record dates follow the local calendar day used for docs/<date>/, not the UTC day.

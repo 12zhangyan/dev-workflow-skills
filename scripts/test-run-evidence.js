@@ -10,8 +10,11 @@ const instruction = [
 
 function validateContract({ test_run: run, coverage }) {
   if (run !== undefined && run !== true) {
-    const node = run?.node_suite === true && Object.keys(run).every(key => ['node_suite', 'expected_passes'].includes(key))
-      && (run.expected_passes === undefined || (Number.isSafeInteger(run.expected_passes) && run.expected_passes > 0));
+    const names = run?.expected_tests;
+    const node = run?.node_suite === true && Object.keys(run).every(key => ['node_suite', 'expected_passes', 'expected_tests'].includes(key))
+      && (run.expected_passes === undefined || (Number.isSafeInteger(run.expected_passes) && run.expected_passes > 0))
+      && (names === undefined || (Array.isArray(names) && names.length === run.expected_passes
+        && names.every(name => typeof name === 'string' && name.trim()) && new Set(names).size === names.length));
     const java = typeof run?.java_main === 'string' && Object.keys(run).length === 1
       && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(run.java_main);
     if (!node && !java) throw new Error('invalid test_run requirement');
@@ -133,6 +136,14 @@ function testCommand(command, requiredMain, log, suite) {
     || /^(?:npm|pnpm|yarn|npx|go|cargo|dotnet|python[0-9.]*)$/.test(exe) && tokens.some(t => /test/i.test(t));
 }
 
+// Spec and TAP may report a file as passing when NODE_OPTIONS filters all its
+// tests. Only actual passing test rows can corroborate a fixed fixture.
+function nodePassNames(log) {
+  return [...log.matchAll(/^(?:✔ |ok \d+ - )(.+?)\s*$/gm)]
+    .map(row => row[0].startsWith('ok ') ? row[1].replace(/\\([\\#])/g, '$1')
+      : row[1].replace(/ \([\d.]+ms\)$/, ''));
+}
+
 function assessTestRun(output, trace, requirement, files = []) {
   const reject = reason => ({ passed: false, reason });
   const lines = output.split(/\r?\n/).filter(line => /^\s*TEST_RUN:/.test(line));
@@ -162,15 +173,28 @@ function assessTestRun(output, trace, requirement, files = []) {
   const log = (event?.output || '').replace(/\x1b\[[\d;]*m/g, '');
   const suite = requirement?.node_suite ? files.filter(file => /^test\/[^/]+\.test\.js$/.test(file)) : null;
   if (!testCommand(command, requirement?.java_main, log, suite)) return reject('unrecognized test command, wrong target or non-executing mode');
+  const rows = event && suite ? nodePassNames(log) : [];
+  // NODE_OPTIONS can filter a file even when the recorded command selects every file.
+  if (rows.some(name => {
+    const file = name.replace(/\\+/g, '/').replace(/^(?:\.\/)+/, '');
+    return suite.some(target => file === target || file.endsWith('/' + target));
+  })) return reject('file-level pass cannot confirm a suite test');
+  const names = requirement?.expected_tests;
+  if (names) {
+    const matches = actual => Array.isArray(actual) && actual.length === names.length && names.every(name => actual.includes(name));
+    if ((!event || run.passedTests !== undefined) && !matches(run.passedTests)) return reject('missing or incorrect fixture test names');
+    if (event && !matches(rows)) return reject('command did not confirm all named fixture tests');
+  }
   if (!event) return { passed: true, evidence: 'self-reported', counts };
   // Node can count the test file itself as a pass when a name filter matches nothing.
   if (/--test-(?:name-pattern|only|skip-pattern)\b/.test(command)) {
-    const ok = [...log.matchAll(/^(?:✔ |ok \d+ - )(.+)$/gm)];
-    if (ok.length && ok.every(row => /\.(?:[cm]?js|ts)(?: \([\d.]+ms\))?$/.test(row[1]))) {
+    const ok = nodePassNames(log);
+    if (ok.length && ok.every(name => /\.(?:[cm]?js|ts)$/.test(name))) {
       return reject('filter returned file results only');
     }
   }
   const observed = summary(log);
+  if (suite && (!observed || !rows.length)) return reject('missing Node test rows or summary');
   if (!observed && /^(?:\[(?:INFO|WARNING)\]\s*)?(?:Tests run: 0\b|[#ℹ]\s+(?:tests|pass)\s+0\b|0 tests? passed\b|No tests (?:found|to run)\b|Tests are skipped\b)/im.test(log)) {
     return reject('command reported no passing tests');
   }

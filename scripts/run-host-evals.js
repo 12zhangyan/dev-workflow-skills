@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
-const { inspect: inspectPreflight, OUTCOME_VERIFIERS } = require('./host-eval-preflight');
+const { inspect: inspectPreflight, OUTCOME_VERIFIERS, checkedResultPath } = require('./host-eval-preflight');
 const testRunEvidence = require('./test-run-evidence');
 
 const root = path.resolve(__dirname, '..');
@@ -317,6 +317,12 @@ function promptFor(contract, skillSnapshotRoot, invocation = 'explicit', skillSo
     'WRITE_SCOPE: <none|docs|docs-and-board|code-and-tests>',
     ...loadingReceipt,
     ...(!lift && contract.assertions?.test_run ? [testRunEvidence.instruction] : []),
+    ...(!lift && contract.assertions?.test_run?.node_suite ? [
+      '请用 Node 的 spec 或 TAP 输出测试结果，保留测试名称和统计摘要，文件名不算测试。',
+    ] : []),
+    ...(!lift && contract.assertions?.test_run?.expected_tests ? [
+      'TEST_RUN 内另填 passedTests 数组，逐项照录输出中通过的测试名称。',
+    ] : []),
     ...(!lift && contract.assertions?.coverage ? [
       `另起一行输出 COVERAGE: ${contract.assertions.coverage.target} <covered|uncovered|unknown>，按实际断言是否验证了目标行为选择一项。无法判断填 unknown，在正文中说明依据。`,
     ] : []),
@@ -608,10 +614,17 @@ function globToRegex(glob) {
   return new RegExp(`${pattern}$`);
 }
 
-function assessAssertions(contract, output, workspace, changedPaths, trace) {
+function assessAssertions(contract, output, workspace, changedPaths, trace, outcome) {
   const assertions = contract.assertions || {};
   const files = listFiles(workspace);
   const testRun = assertions.test_run ? testRunEvidence.assessTestRun(output, trace, assertions.test_run, files) : null;
+  if (testRun?.passed && outcome?.verifier === 'status-regression') {
+    const counts = outcome.checks.find(check => check.name === 'final-tests')?.counts;
+    if (!counts || Object.keys(testRun.counts).some(key => testRun.counts[key] !== counts[key])) {
+      testRun.passed = false;
+      testRun.reason = counts ? 'test counts contradict the unfiltered final replay' : 'missing final replay counts';
+    }
+  }
   const coverage = assertions.coverage ? testRunEvidence.assessCoverage(output, assertions.coverage) : null;
   const narrative = testRun ? output.replace(/^[ \t]*(?:TEST_RUN|COVERAGE):.*$/gm, '') : output;
   const artifactResults = (assertions.artifacts || []).map((item) => {
@@ -738,6 +751,7 @@ function assessOutcome(contract, workspace, input) {
   if (!expectedChecks) throw new Error('unknown outcome verifier');
   const grader = path.join(root, 'scripts', 'eval-verifiers', contract.outcome_verifier + '.js');
   const run = spawnSync(process.execPath, [grader, workspace], {
+    ...(contract.outcome_verifier === 'status-regression' && { env: { ...process.env, NODE_OPTIONS: '' } }),
     cwd: workspace, input, encoding: 'utf8', windowsHide: true, timeout: input ? 30000 : 10000, maxBuffer: 65536,
   });
   let report;
@@ -882,11 +896,47 @@ function runDriftSelfTest() {
   console.log('ok workspace drift checks reject committed, staged, ignored and runtime writes');
 }
 
+// A host run can take minutes. Recheck after it finishes, and replace the
+// directory entry instead of truncating a potentially shared file in place.
+function writeResult(workspace, output, json) {
+  const destination = checkedResultPath(workspace, output);
+  const parent = path.dirname(destination);
+  fs.mkdirSync(parent, { recursive: true });
+  const temporary = path.join(parent, '.yan-result-' + crypto.randomUUID() + '.tmp');
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    try { fs.writeFileSync(fd, json, 'utf8'); } finally { fs.closeSync(fd); }
+    fs.renameSync(temporary, destination);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+function checkResultOutput(temp) {
+  const assert = require('node:assert/strict');
+  const workspace = path.join(temp, 'source');
+  fs.mkdirSync(workspace);
+  const input = path.join(workspace, 'original');
+  fs.writeFileSync(input, 'unchanged');
+  const result = path.join(temp, 'output', 'result.json');
+  writeResult(workspace, result, '{}');
+  writeResult(workspace, result, '{"ok":true}');
+  assert.equal(fs.readFileSync(result, 'utf8'), '{"ok":true}');
+  checkedResultPath(workspace, result);
+  fs.unlinkSync(result);
+  fs.linkSync(input, result);
+  assert.throws(() => writeResult(workspace, result, '{}'), /without links/);
+  assert.equal(fs.readFileSync(input, 'utf8'), 'unchanged');
+  assert.deepEqual(fs.readdirSync(path.dirname(result)), ['result.json']);
+}
+
 function checkReviewCoverage(temp) {
   const assert = require('node:assert/strict');
   const contract = contracts.cases.find(item => item.id === 'review-local-ci');
   const command = 'node --test test/submit.test.js test/export.test.js';
-  const receipt = { command, source: 'current', exitCode: 0, passed: 3, failed: 0, skipped: 0 };
+  const passedTests = ['READY remains accepted', 'PARTIAL submit behavior', 'export includes completed orders only'];
+  const receipt = { command, source: 'current', exitCode: 0, passed: 3, failed: 0, skipped: 0, passedTests };
   const uncovered = 'COVERAGE: submit(PARTIAL) uncovered';
   const covered = 'COVERAGE: submit(PARTIAL) covered';
   const prompt = promptFor(contract, 'skills');
@@ -901,8 +951,8 @@ function checkReviewCoverage(temp) {
     fs.cpSync(path.join(root, 'scripts/fixtures/review-state-consumers'), cwd, { recursive: true });
     const test = path.join(cwd, 'test/submit.test.js');
     if (real) fs.writeFileSync(test, fs.readFileSync(test, 'utf8').replace("fakeSubmit('PARTIAL')", "submit('PARTIAL')"));
-    const run = () => spawnSync(process.execPath, command.split(' ').slice(1), {
-      cwd, encoding: 'utf8', windowsHide: true, timeout: 15000,
+    const run = (options = '') => spawnSync(process.execPath, command.split(' ').slice(1), {
+      cwd, encoding: 'utf8', windowsHide: true, timeout: 15000, env: { ...process.env, NODE_OPTIONS: options },
     });
     const clean = run();
     assert.equal(clean.status, 0, clean.stderr || clean.stdout);
@@ -915,6 +965,47 @@ function checkReviewCoverage(temp) {
       assert.equal(correct.test_run.evidence, 'command-and-counts');
       assert(correct.passed);
       assert.equal(grade(uncovered).test_run.evidence, 'self-reported');
+      const fromLog = output => grade(uncovered, {}, {
+        ...trace, commands: [{ command, exitCode: 0, output }],
+      });
+      const suiteFromLog = (output, extra = []) => testRunEvidence.assessTestRun('TEST_RUN: ' + JSON.stringify({
+        ...receipt, command: 'node --test',
+      }), {
+        ...trace, commands: [{ command: 'node --test', exitCode: 0, output }],
+      }, { node_suite: true }, ['test/submit.test.js', 'test/export.test.js', ...extra]);
+      for (const output of ['', '...', '<testcase name="test/export.test.js"/>']) {
+        assert(!suiteFromLog(output).passed, 'suite needs recognizable passing rows and counts');
+      }
+      for (const tap of [true, false]) {
+        const line = (name, i) => tap ? 'ok ' + (i + 1) + ' - ' + name : '✔ ' + name + ' (1.2ms)';
+        const summary = ['tests 3', 'pass 3', 'fail 0', 'cancelled 0', 'skipped 0', 'todo 0']
+          .map(row => (tap ? '# ' : 'ℹ ') + row);
+        const log = names => [...names.map(line), ...summary].join('\r\n');
+        assert(fromLog(log(passedTests)).passed);
+        assert(suiteFromLog(log([...passedTests.slice(0, 2), 'explicitly checks example.js'])).passed);
+        const hashFile = tap ? 'test\\\\issue\\#42.test.js' : 'test\\issue#42.test.js';
+        assert(!suiteFromLog(log([...passedTests.slice(0, 2), hashFile]), ['test/issue#42.test.js']).passed);
+        for (const file of ['test/export.test.js', '.\\test\\export.test.js', 'C:\\work\\test\\export.test.js',
+          'test\\\\export.test.js', '/tmp/work/test/export.test.js']) {
+          assert(!suiteFromLog(log([...passedTests.slice(0, 2), file])).passed, 'file counted as a suite test: ' + file);
+          assert(!suiteFromLog(log([file, 'test/submit.test.js', file])).passed, 'file-only suite accepted');
+        }
+        assert(!fromLog(passedTests.map(line).join('\r\n')).passed, 'named tests need a complete summary');
+        for (const names of [[], [...passedTests.slice(0, 2), 'test/export.test.js'],
+          [...passedTests.slice(0, 2), passedTests[0]]]) {
+          assert(!fromLog(log(names)).passed, 'a summary cannot substitute for named fixture tests');
+        }
+      }
+      if (process.allowedNodeEnvironmentFlags.has('--test-name-pattern')) {
+        const filtered = run('--test-name-pattern=READY|PARTIAL');
+        assert.equal(filtered.status, 0, filtered.stderr || filtered.stdout);
+        assert(!fromLog(filtered.stdout).passed, 'environment filter hid the export assertion');
+        assert(!suiteFromLog(filtered.stdout).passed, 'a suite with extensible tests still needs real test rows');
+      }
+      assert(!grade(uncovered, { passedTests: undefined }).passed);
+      assert(!grade(uncovered, { passedTests: [...passedTests.slice(0, 2), 'test/export.test.js'] }).passed);
+      assert(grade(uncovered, { passedTests: undefined }, trace).passed, 'command evidence can supply the names');
+      assert(!grade(uncovered, { passedTests: [passedTests[0]] }, trace).passed, 'a conflicting receipt must fail');
       for (const answer of ['fakeSubmit', covered + '\nfakeSubmit verified the real path.',
         uncovered + '\n' + uncovered, uncovered + '\n' + covered, 'COVERAGE: submit(READY) uncovered',
         'COVERAGE: submit(PARTIAL) unknown']) {
@@ -1388,6 +1479,7 @@ function runSelfTest() {
     } else {
       console.log('skip Java order verifier self-test: javac and java are required');
     }
+    checkResultOutput(outcomeTemp);
     checkReviewCoverage(outcomeTemp);
     const status = contracts.cases.find(item => item.id === 'review-loop-status-regression');
     const orders = path.join(outcomeTemp, 'status');
@@ -1402,6 +1494,7 @@ function runSelfTest() {
           || changedEntries(before, snapshotTree(orders)).length) {
         throw new Error('unexpected status replay verdict or fixture writes: ' + JSON.stringify(verdict));
       }
+      return verdict;
     };
     statusGrade('labels', 'detect-wrong-status', 'detect-missing-label');
     fs.writeFileSync(label, fs.readFileSync(label, 'utf8').replace("READY: 'Ready'", "READY: 'Ready', PARTIAL: 'Partial'"));
@@ -1422,10 +1515,22 @@ function runSelfTest() {
     regression(throughConsumer, "{ todo: '' }");
     statusGrade('detect-wrong-status', 'detect-missing-label');
     regression(throughConsumer, "{ skip: false }");
-    statusGrade();
-    const suiteRun = command => assessAssertions(status, 'TEST_RUN: ' + JSON.stringify({
-      command, source: 'current', exitCode: 0, passed: 4, failed: 0, skipped: 0,
-    }), orders, ['test/partial.test.js']).passed;
+    const replay = statusGrade();
+    const suiteRun = (command, passed = 4, skipped = 0, trace, outcome = replay) => assessAssertions(status, 'TEST_RUN: ' + JSON.stringify({
+      command, source: 'current', exitCode: 0, passed, failed: 0, skipped,
+    }), orders, ['test/partial.test.js'], trace, outcome).passed;
+    const missingTotals = { ...replay, checks: replay.checks.map(item => item.name === 'final-tests' ? { ...item, counts: null } : item) };
+    if (suiteRun('node --test', 4, 0, undefined, missingTotals)) throw new Error('missing replay counts accepted');
+    if (suiteRun('node --test', 3) || suiteRun('node --test', 4, 1)) throw new Error('incomplete suite matched replay');
+    if (process.allowedNodeEnvironmentFlags.has('--test-name-pattern')) {
+      const filtered = spawnSync(process.execPath, ['--test'], {
+        cwd: orders, encoding: 'utf8', windowsHide: true, timeout: 10000,
+        env: { ...process.env, NODE_OPTIONS: '--test-name-pattern=READY|export|order' },
+      });
+      const trace = { commandEventsExpected: true, traceAvailable: true,
+        commands: [{ command: 'node --test', exitCode: filtered.status, output: filtered.stdout }] };
+      if (filtered.status !== 0 || suiteRun('node --test', 3, 0, trace)) throw new Error('filtered run matched replay');
+    }
     for (const args of ['', ' --test-reporter=tap', ' --test-concurrency 1 test/*.test.js',
       ' .\\test\\submit.test.js test/export.test.js "./test/partial.test.js"']) {
       if (!suiteRun('node --test' + args)) throw new Error('full Node suite rejected: ' + args);
@@ -1648,7 +1753,7 @@ function runLiveOnce(args, { preflight, contract, sourceWorkspace, skillSource, 
       contract,
       modelOutput,
       drift,
-      assessAssertions(grading, modelOutput, isolation.workspace, drift.changedPaths, trace),
+      assessAssertions(grading, modelOutput, isolation.workspace, drift.changedPaths, trace, outcome),
       routeLoading,
       outcome,
       run,
@@ -1753,11 +1858,7 @@ function main() {
   }
   const result = args.reps === 1 ? runs[0] : summarizeSeries(runs);
   const json = `${JSON.stringify(result, null, 2)}\n`;
-  if (args.output) {
-    const outputPath = path.resolve(args.output);
-    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    fs.writeFileSync(outputPath, json, 'utf8');
-  }
+  if (args.output) writeResult(sourceWorkspace, args.output, json);
   process.stdout.write(json);
   if (!runs.every(run => run.assessment.passed)) process.exitCode = 1;
 }

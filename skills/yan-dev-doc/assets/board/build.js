@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { loadDetail, hasExecutionFields, legacyStatusKey } = require('./board-add.js');
 
 const BOARD_DIR = __dirname;                 // .../project-html
 const ROOT = path.dirname(BOARD_DIR);        // 项目根
@@ -43,25 +44,13 @@ function loadData() {
   return runData(src, '{ changes: typeof changes !== "undefined" ? changes : [], htmlChangelog: typeof htmlChangelog !== "undefined" ? htmlChangelog : [] }');
 }
 
-function loadHumanDetail(catalog) {
-  if (!catalog.detailId && !catalog.detailPath) return null; // legacy rich entry
-  if (!catalog.detailId || !catalog.detailPath) throw new Error(`目录记录缺少详情定位字段：${catalog.docPath || catalog.title || 'unknown'}`);
-  const detailsDir = path.resolve(BOARD_DIR, 'data', 'details');
-  const detailFile = path.resolve(BOARD_DIR, catalog.detailPath);
-  if (detailFile !== detailsDir && !detailFile.startsWith(detailsDir + path.sep)) {
-    throw new Error(`详情路径越界：${catalog.detailPath}`);
-  }
-  if (!exists(detailFile)) throw new Error(`找不到看板详情：${catalog.detailPath}`);
-  const details = runData(read(detailFile), 'window.BOARD_DETAILS || {}', { window: {} });
-  if (!details[catalog.detailId]) throw new Error(`详情文件未声明 ${catalog.detailId}：${catalog.detailPath}`);
-  return details[catalog.detailId];
-}
-
 function hydratedEntry(catalog) {
-  const detail = loadHumanDetail(catalog);
+  const detail = loadDetail(catalog);
+  if (hasExecutionFields(catalog) || hasExecutionFields(detail)) {
+    throw new Error('BOARD_DATA_MIGRATION_REQUIRED: 请先运行 node project-html/board-add.js --migrate 清理旧数据中的执行字段');
+  }
   if (!detail) return catalog;
-  const merged = Object.assign({}, catalog, detail);
-  delete merged.detailId;
+  const merged = Object.assign({}, detail, catalog);
   delete merged.detailPath;
   delete merged.searchText;
   return merged;
@@ -69,6 +58,17 @@ function hydratedEntry(catalog) {
 
 function svcOf(d) { return d.service || '通用'; }
 function modOf(d) { return d.module || '通用'; }
+// A single page lacks the other records needed to disambiguate pre-v45 status keys.
+function pageDataWriter(changes) {
+  const counts = new Map();
+  for (const row of changes) {
+    const key = legacyStatusKey(row);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return (d, slug) => 'const changes = [' + inlineJson(d) + '];\nconst htmlChangelog = [];\n' +
+    'const DETAIL_PAGE_SLUG = ' + inlineJson(slug) + ';\n' +
+    'const UNIQUE_LEGACY_STATUS = ' + (counts.get(legacyStatusKey(d)) === 1) + ';';
+}
 // 与 board.js 的 slugOf 保持一致
 // 超长标题截断并追加内容哈希（FNV-1a 32 位，与 board.js 逐字一致），避免文件系统拒绝文件名。
 function slugHash(s) {
@@ -111,6 +111,7 @@ function buildPages(data) {
     process.exit(1);
   }
   const slugMap = buildSlugMap(data.changes);
+  const pageData = pageDataWriter(data.changes);
   const expected = new Set([...slugMap.values()].map(slug => slug + '.html'));
   let written = 0, removed = 0;
   const failures = [];
@@ -122,7 +123,7 @@ function buildPages(data) {
     const slug = slugMap.get(catalog);
     let d;
     try { d = hydratedEntry(catalog); } catch (e) { failures.push(`${catalog.title || slug}: ${e.message}`); continue; }
-    const entryJs = 'const changes = [' + inlineJson(d) + '];\nconst htmlChangelog = [];';
+    const entryJs = pageData(d, slug);
     const html = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -131,7 +132,7 @@ function buildPages(data) {
 <title>${escHtml(d.title || '')}</title>
 <script src="../js/vendor/mermaid.min.js"></script>
 <script>if (typeof mermaid === 'undefined') document.write('<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"><\\/script>');</script>
-<link rel="stylesheet" href="../css/board.css?v=44">
+<link rel="stylesheet" href="../css/board.css?v=45">
 <style>.sidebar{display:none!important}.main{margin:0}.doc-view{max-width:900px}</style>
 </head>
 <body>
@@ -139,7 +140,7 @@ function buildPages(data) {
 <main class="main" id="main"></main>
 <script>window.DETAIL_PAGE = true;</script>
 <script>${entryJs}</script>
-<script src="../js/board.js?v=44"></script>
+<script src="../js/board.js?v=45"></script>
 <script>try { pick(0); } catch (e) { document.getElementById('main').textContent = '渲染失败: ' + e.message; }</script>
 </body>
 </html>`;
@@ -163,7 +164,7 @@ function exportStandalone(data, selector) {
   const mermaidTag = exists(vendor)
     ? `<script>${safeScript(read(vendor))}</script>`
     : `<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>`;
-  const entryJs = 'const changes = [' + inlineJson(d) + '];\nconst htmlChangelog = [];';
+  const entryJs = pageDataWriter(data.changes)(d, slug);
   const html = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>

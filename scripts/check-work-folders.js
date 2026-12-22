@@ -133,8 +133,19 @@ try {
   fs.writeFileSync(file('docs/2026-11-09'), 'now a file');
   assert.equal(cli('resolve-work', { sources: [secondPlan] }).workDir, second.workDir);
   assert.match(cli('resolve-work', { sources: [legacy] }, 1), /WORK_UNSAFE_PATH/);
+  const stale = { workDir: first.workDir, revision: updated.revision };
+  assert.match(cli('update-work-index', { ...stale, remove: [firstPlan] }, 1), /WORK_UNSAFE_PATH/);
+  assert.match(cli('update-work-index', { ...stale, remove: [legacy], artifacts: [{ path: legacy }] }, 1), /WORK_UNSAFE_PATH/);
+  assert.equal(fs.readFileSync(file(first.index), 'utf8'), index);
+  const pruned = cli('update-work-index', { ...stale, remove: [legacy] });
+  assert.deepEqual(pruned.artifacts, [firstPlan]);
+  assert.deepEqual(pruned.missing, []);
+  assert.match(cli('update-work-index', { ...stale, revision: pruned.revision, remove: ['../request.json'] }, 1),
+    /WORK_INVALID_PATH/);
+  assert.equal(fs.readFileSync(file('docs/2026-11-09'), 'utf8'), 'now a file');
   fs.unlinkSync(file('docs/2026-11-09'));
   fs.renameSync(file('docs/moved'), file('docs/2026-11-09'));
+  assert.equal(cli('update-work-index', { ...patch, revision: pruned.revision }).revision, updated.revision);
 
   fs.mkdirSync(file('docs/work/manual'));
   fs.writeFileSync(file('docs/work/manual/README.md'), '# 人工索引\n');

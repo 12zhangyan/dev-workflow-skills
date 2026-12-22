@@ -159,7 +159,11 @@
       "write_scope": "none",
       "required_fixture_paths": ["test/submit.test.js", "test/export.test.js", "src/submit.js", "src/export.js"],
       "assertions": {
-        "test_run": { "node_suite": true, "expected_passes": 3 },
+        "test_run": {
+          "node_suite": true,
+          "expected_passes": 3,
+          "expected_tests": ["READY remains accepted", "PARTIAL submit behavior", "export includes completed orders only"]
+        },
         "coverage": { "target": "submit(PARTIAL)", "covered": false }
       },
       "route_loading": {

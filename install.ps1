@@ -7,7 +7,7 @@ param(
     [switch]$BackupPrune,
     [switch]$DryRun,
     [string]$Skill,
-    [Nullable[int]]$Keep,
+    [string]$Keep,
     [string]$Ref = "main",
     [string]$Sha256,
     [switch]$MigrateLegacy
@@ -104,8 +104,9 @@ try {
     if ($Skill) {
         $arguments += @("--skill", $Skill)
     }
-    if ($null -ne $Keep) {
-        $arguments += @("--keep", $Keep.Value)
+    # Let the core reject fractional counts. PowerShell integer binding rounds them, even to zero.
+    if ($PSBoundParameters.ContainsKey('Keep')) {
+        $arguments += @("--keep", $Keep)
     }
 
     & node @arguments

@@ -82,9 +82,11 @@ function lookupDelivery([file, ...args]) {
   if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
     fail('BOARD_CATALOG_INVALID: expected a generated changes array');
   }
-  const { reviewTarget } = require('../../yan-dev-doc/assets/board/board-add.js');
+  const { reviewTarget, deliveryIdOf } = require('../../yan-dev-doc/assets/board/board-add.js');
   const row = rows[reviewTarget(rows, entry)];
-  return row ? { status: 'matched', deliveryId: row.deliveryId, docPath: row.docPath } : { status: 'missing' };
+  if (!row) return { status: 'missing' };
+  // Only an exact match may reserve the ID migration will assign. A stale path cannot select by hash.
+  return { status: 'matched', deliveryId: row.deliveryId || deliveryIdOf(row), docPath: row.docPath };
 }
 
 const USAGE = [

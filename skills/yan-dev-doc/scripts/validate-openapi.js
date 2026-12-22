@@ -72,6 +72,49 @@ function optionalParser() {
   return null;
 }
 
+function lightOperationId(value) {
+  const scalar = value.trim();
+  if (!scalar || scalar.startsWith('#')) return '';
+  const quoted = scalar.match(/^"([^"\\]*)"(?:\s+#.*)?$/) || scalar.match(/^'((?:[^']|'')*)'(?:\s+#.*)?$/);
+  if (quoted) return scalar[0] === "'" ? quoted[1].replace(/''/g, "'") : quoted[1];
+  // Only accept plain tokens that cannot resolve to another YAML type.
+  const plain = scalar.match(/^([\p{L}_][\p{L}\p{N}_./:-]*)(?:\s+#.*)?$/u);
+  if (plain && !/^(?:null|true|false|yes|no|on|off)$/i.test(plain[1])) return plain[1];
+  fail('OPENAPI_VALIDATION_UNAVAILABLE: ambiguous operationId; quote a string or use JSON or yaml/js-yaml');
+}
+
+// Only check where a quoted scalar or flow collection ends. Brackets inside
+// strings and comments cannot close a collection on this line.
+function endsOnThisLine(value) {
+  const closers = [];
+  for (const match of value.matchAll(/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|["'#{}[\]]/g)) {
+    const token = match[0];
+    if (token === '{' || token === '[') closers.push(token === '{' ? '}' : ']');
+    else if (token.length === 1 && token !== closers.pop()) return false;
+    if (!closers.length) return /^\s*(?:#.*)?$/.test(value.slice(match.index + token.length));
+  }
+  return false;
+}
+
+// A continuation can look like a method or operationId at the same indentation.
+function checkLightValue(value) {
+  if (/^[&*!]/.test(value) || (/^[{["']/.test(value) && !endsOnThisLine(value))) {
+    fail('OPENAPI_VALIDATION_UNAVAILABLE: complex field requires JSON or yaml/js-yaml');
+  }
+}
+
+function isLightListItem(line) {
+  const item = line.match(/^\s*-(?=\s|$)\s*(.*)$/);
+  if (!item) return false;
+  // Indentless lists can start a scalar, a flow collection or a compact mapping.
+  const value = item[1].replace(/^(?:-\s+)+/, '');
+  // A plain key may contain spaces or non-ASCII characters. A quoted key may
+  // even contain ": ". Never strip a member from inside a flow collection.
+  const mapping = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^"'[{&*!#].*?)\s*:(?=\s|$)\s*/.exec(value);
+  checkLightValue(mapping ? value.slice(mapping[0].length) : value);
+  return true;
+}
+
 function validateText(raw) {
   // A regex cannot resolve arbitrary YAML mappings, aliases or JSON Pointers.
   // Refuse incomplete validation instead of blessing only the schemas subset.
@@ -109,28 +152,42 @@ function validateText(raw) {
     }
     if (!currentPath || indent <= currentPathIndent) continue;
     if (pathFieldIndent === null) pathFieldIndent = indent;
-    const keyMatch = line.match(/^\s*([A-Za-z]+):\s*(?:#.*)?$/);
-    if (indent === pathFieldIndent && !keyMatch) {
-      const inline = line.match(/^\s*([A-Za-z]+)\s*:/);
-      if (inline && HTTP_METHODS.has(inline[1].toLowerCase())) {
-        fail(`OPENAPI_VALIDATION_UNAVAILABLE: inline value for ${inline[1].toUpperCase()} ${currentPath}; use block style, a JSON-form document or install yaml/js-yaml`);
-      }
+    if (indent !== pathFieldIndent || isLightListItem(line)) continue;
+    const field = line.match(/^\s*(["']?)([A-Za-z0-9_.-]+)\1\s*:\s*(.*)$/);
+    if (!field) fail('OPENAPI_VALIDATION_UNAVAILABLE: unrecognized path item key; use JSON or yaml/js-yaml');
+    const method = field[2].toLowerCase();
+    if (!HTTP_METHODS.has(method)) {
+      checkLightValue(field[3]);
+      continue;
     }
-    if (indent !== pathFieldIndent || !keyMatch || !HTTP_METHODS.has(keyMatch[1].toLowerCase())) continue;
-    const method = keyMatch[1].toLowerCase();
-    let operationId = '';
+    if (field[3] && !field[3].startsWith('#')) {
+      fail(`OPENAPI_VALIDATION_UNAVAILABLE: inline value for ${method.toUpperCase()} ${currentPath}; use block style, a JSON-form document or install yaml/js-yaml`);
+    }
+    let operationId;
     let operationFieldIndent = null;
+    let readingId = false;
     for (let j = i + 1; j < lines.length; j += 1) {
       const child = lines[j];
       if (!child.trim() || child.trimStart().startsWith('#')) continue;
       const childIndent = indentOf(child);
       if (childIndent <= indent) break;
       if (operationFieldIndent === null) operationFieldIndent = childIndent;
-      if (childIndent !== operationFieldIndent) continue;
-      const idMatch = child.match(/^\s*operationId:\s*["']?([^\s"'#]+)["']?\s*(?:#.*)?$/);
-      if (idMatch) operationId = idMatch[1];
+      if (readingId && childIndent > operationFieldIndent) {
+        fail('OPENAPI_VALIDATION_UNAVAILABLE: multiline operationId requires JSON or yaml/js-yaml');
+      }
+      if (childIndent !== operationFieldIndent || isLightListItem(child)) continue;
+      const entry = child.match(/^\s*(["']?)([A-Za-z0-9_.-]+)\1\s*:(?=\s|$)\s*(.*)$/);
+      if (!entry) fail('OPENAPI_VALIDATION_UNAVAILABLE: unrecognized operation field; use JSON or yaml/js-yaml');
+      const value = entry[3];
+      readingId = entry[2] === 'operationId';
+      if (readingId) {
+        if (operationId !== undefined) fail('duplicate operationId field');
+        operationId = lightOperationId(value);
+      } else {
+        checkLightValue(value);
+      }
     }
-    if (!operationId) fail(`${method.toUpperCase()} ${currentPath} missing operationId`);
+    if (!operationId?.trim()) fail(`${method.toUpperCase()} ${currentPath} missing operationId`);
     operationIds.push(operationId);
   }
   if (operationIds.length === 0) fail('paths contains no HTTP operations');
@@ -169,6 +226,58 @@ function selfTest() {
     duplicateRejected = error.message.includes('duplicate operationId');
   }
   if (!duplicateRejected) fail('self-test did not reject duplicate operationId');
+  const assert = require('node:assert/strict');
+  for (const method of ['"post"', "'post'", 'post ']) {
+    const second = valid + '  /pong:\n    ' + method + ': # second operation\n      ';
+    assert.throws(() => validateRaw(second + 'summary: hello\n', null), /POST \/pong missing operationId/);
+    assert.throws(() => validateRaw(second + 'operationId: ping\n', null), /duplicate operationId/);
+    assert.deepEqual(validateRaw(second + 'operationId: pong\n', null).operationIds, ['ping', 'pong']);
+    assert.throws(() => validateText(valid + '  /pong:\n    ' + method + ': {summary: hello}\n'),
+      /OPENAPI_VALIDATION_UNAVAILABLE/);
+  }
+  assert.throws(() => validateText(valid + '  /pong:\n    "p\\u006fst":\n      summary: hidden\n'),
+    /OPENAPI_VALIDATION_UNAVAILABLE/);
+  const withId = id => valid.replace('operationId: ping', 'operationId: ' + id);
+  for (const id of ['null', 'TRUE', 'false', '~', '123', '-1.5e2', '.inf', '0xFF', '[]', '{}', '*alias', '|']) {
+    assert.throws(() => validateRaw(withId(id), null), /OPENAPI_VALIDATION_UNAVAILABLE|missing operationId/, id);
+  }
+  for (const id of ['123', 'null', 'true', '[]', 'user details', '查订单']) {
+    assert.deepEqual(validateText(withId('"' + id + '" # quoted')), [id]);
+    assert.deepEqual(validateText(withId("'" + id + "'")), [id]);
+  }
+  assert.deepEqual(validateText(withId('get.order-v2_byId')), ['get.order-v2_byId']);
+  assert.throws(() => validateText(withId('"   "')), /missing operationId/);
+  for (const first of ['', '""', 'ping']) {
+    assert.throws(() => validateText(withId(first + '\n      "operationId": second')), /duplicate operationId field/);
+  }
+  assert.throws(() => validateText(withId('get\n        user') +
+    '    delete:\n      operationId: "get user"\n'), /OPENAPI_VALIDATION_UNAVAILABLE/);
+  assert.throws(() => validateText(valid.replace('operationId: ping', 'operationId:fake')),
+    /missing operationId|OPENAPI_VALIDATION_UNAVAILABLE/);
+  for (const content of ['{operationId: false,\n      x-example: {\n      operationId: fake\n      }}',
+    'x-example: {\n      operationId: fake\n      }', 'summary: "line\n      operationId: fake\n      end"',
+    'x-example:\n      - "line\n      operationId: fake #"',
+    'x-example:\n      - a b: "line\n      operationId: fake #"',
+    'x-example:\n      - "a: b": "line\n      operationId: fake #"',
+    'x-example:\n      - 中文: [\n      operationId: fake #\n      ]',
+    'x-example:\n      - text: "line\n      operationId: fake #"']) {
+    assert.throws(() => validateText(valid + '    "post":\n      ' + content), /OPENAPI_VALIDATION_UNAVAILABLE/);
+  }
+  const note = '"line\n    post:\n      operationId: fake #"';
+  for (const content of [note, '\n    - ' + note, '{text: ' + note + '}']) {
+    assert.throws(() => validateText(valid + '    x-note: ' + content), /OPENAPI_VALIDATION_UNAVAILABLE/);
+  }
+  assert.deepEqual(validateText(valid + '    x-note: "line" # text\n    parameters:\n    - name: "id"\n      in: query\n' +
+    '    post:\n      tags:\n      - "plain"\n      - other\n      operationId: create\n'), ['ping', 'create']);
+  const inline = 'openapi: 3.0.3\npaths:\n  /ping:\n    get:\n      operationId: ping\n      ';
+  for (const field of ['tags: [one, two]', 'x-empty: {} # inline', 'responses: {"200": {description: ok}}',
+    'security: [{bearerAuth: []}]', 'x-example: [{text: "} # ]", operationId: fake}] # inline']) {
+    assert.deepEqual(validateText(inline + field), ['ping']);
+  }
+  for (const field of ['x-example: {inner: {}', 'x-example: [{text: "]"}', 'x-example: [one # ]',
+    'x-example: {items: [one, two}]', 'summary: "unfinished']) {
+    assert.throws(() => validateText(inline + field), /OPENAPI_VALIDATION_UNAVAILABLE/);
+  }
   const flexibleIndent = 'openapi: 3.0.3\npaths:\n    /items:\n        post:\n            operationId: createItem\n            responses:\n                "200":\n                    description: ok\ncomponents:\n    schemas:\n        Item:\n            type: object\n';
   if (validateText(flexibleIndent).join(',') !== 'createItem') fail('self-test rejected valid flexible indentation');
   let misplacedRejected = false;

@@ -32,7 +32,7 @@ const NON_DELIVERY_KINDS = ['bug', 'reading', 'biz'];
 const EXECUTION_ONLY = new Set(['changeList', 'todos', 'stackTrace', 'codeLocation']);
 // 正常写入只持锁毫秒级；超过该时长的锁即使 pid 被复用也视为失效。
 const STALE_LOCK_MS = 10 * 60 * 1000;
-const GENERATED = new Set(['detailId', 'detailPath', 'summary', 'searchText']);
+const GENERATED = new Set(['detailId', 'detailPath', 'summary', 'searchText', 'priorStatusKeys']);
 const INPUT_ONLY = new Set(['sourceDocPath']);
 const CATALOG_HEADER = `
 
@@ -208,13 +208,24 @@ function collectStrings(value, out, limit) {
   else if (Array.isArray(value)) value.slice(0, 6).forEach(v => collectStrings(v, out, limit));
   else if (value && typeof value === 'object') Object.values(value).slice(0, 6).forEach(v => collectStrings(v, out, limit));
 }
+function hasExecutionFields(value) {
+  return value && typeof value === 'object' && Object.entries(value)
+    .some(([key, child]) => EXECUTION_ONLY.has(key) || hasExecutionFields(child));
+}
+function humanFields(value) {
+  if (Array.isArray(value)) return value.map(humanFields);
+  if (!isPlainObject(value)) return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !EXECUTION_ONLY.has(key))
+    .map(([key, child]) => [key, humanFields(child)]));
+}
 function humanDetailOf(entry, explicitDetail) {
   let detail = {};
   for (const source of [entry, explicitDetail]) {
     if (!isPlainObject(source)) continue;
     const narrative = {};
     for (const [key, value] of Object.entries(source)) {
-      if (CATALOG_KEYS.includes(key) || GENERATED.has(key) || EXECUTION_ONLY.has(key) || INPUT_ONLY.has(key)) continue;
+      if (CATALOG_KEYS.includes(key) || GENERATED.has(key) || INPUT_ONLY.has(key)) continue;
       narrative[key] = value;
     }
     detail = mergeHumanDetail(detail, narrative);
@@ -222,6 +233,9 @@ function humanDetailOf(entry, explicitDetail) {
   return detail;
 }
 function splitEntry(entry, explicitDetail, fallbackSummary) {
+  // Filter before deriving summaries and search text, including catalog arrays such as apis.
+  entry = humanFields(entry);
+  explicitDetail = humanFields(explicitDetail);
   const detail = humanDetailOf(entry, explicitDetail);
   const catalog = {};
   for (const key of CATALOG_KEYS) {
@@ -254,21 +268,47 @@ function detailSource(detailId, detail) {
 function validateDetail(source, detailId) {
   const holder = {};
   runData(source, 'null', { window: holder });
-  if (!holder.BOARD_DETAILS || !holder.BOARD_DETAILS[detailId]) throw new Error(`详情脚本校验失败：${detailId}`);
+  const details = holder.BOARD_DETAILS;
+  if (!details || !Object.prototype.hasOwnProperty.call(details, detailId) || !isPlainObject(details[detailId])) {
+    die(`BOARD_DETAIL_INVALID: 详情脚本未声明有效的 ${detailId}`);
+  }
+  validateReviewPatch(details[detailId], 'BOARD_DETAIL_INVALID');
+  return details[detailId];
 }
-function prepareDetail(detailId, detail) {
+// An older catalog may omit surviving history. After a move and a later ID
+// assignment neither current selector necessarily identifies the old filename.
+// Check the original registrations once before creating any new details.
+function checkUnregisteredDetails(registered) {
+  let files;
+  try { files = fs.readdirSync(localFile(DETAILS_DIR), { withFileTypes: true }); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  for (const file of files) {
+    const match = /^([a-z0-9][a-z0-9_-]*)\.js$/i.exec(file.name);
+    if (!match || registered.has(match[1].toLowerCase())) continue;
+    // Recognize custom names from the data declaration without executing the file.
+    if (!/^d-[a-f0-9]{16}$/i.test(match[1])) {
+      if (!file.isFile()) continue;
+      const source = fs.readFileSync(localFile(path.join(DETAILS_DIR, file.name)), 'utf8');
+      if (!/\bwindow\.BOARD_DETAILS\s*(?:\[|=)/.test(source)) continue;
+    }
+    die('BOARD_DETAIL_CONFLICT: 发现未登记的详情，请先核对原目录和详情文件 ' + file.name);
+  }
+}
+function prepareDetail(detailId, detail, registered) {
   const file = detailFile({ detailId });
+  if (!registered && fs.lstatSync(file, { throwIfNoEntry: false })) {
+    die('BOARD_DETAIL_CONFLICT: 未登记的详情文件已存在 ' + detailId);
+  }
   const source = detailSource(detailId, detail);
   validateDetail(source, detailId);
   return { file, content: Buffer.from(source) };
 }
 function loadDetail(catalog) {
-  if (!catalog.detailPath || !catalog.detailId) return null;
+  if (catalog.detailPath === undefined && catalog.detailId === undefined) return null; // unsplit legacy entry
+  if (!catalog.detailPath || !catalog.detailId) die('BOARD_DETAIL_INVALID: 目录记录缺少详情定位字段');
   const file = detailFile(catalog);
-  if (!exists(file)) return null;
-  const holder = {};
-  runData(fs.readFileSync(file, 'utf8'), 'null', { window: holder });
-  return holder.BOARD_DETAILS && holder.BOARD_DETAILS[catalog.detailId] || null;
+  if (!exists(file)) die('BOARD_DETAIL_INVALID: 找不到详情文件 ' + catalog.detailPath);
+  return validateDetail(fs.readFileSync(file, 'utf8'), catalog.detailId);
 }
 function loadCurrent() {
   localFile(DATA);
@@ -280,16 +320,37 @@ function loadCurrent() {
   } catch (e) { die('现有 data/changes.js 解析失败，请先修复：' + e.message); }
   const ids = new Set();
   for (const catalog of cur.changes) {
-    if (!catalog.detailId && !catalog.detailPath) continue;
+    if (!catalog.detailId && !catalog.detailPath) {
+      if (catalog.searchText !== undefined) die('BOARD_DETAIL_CONFLICT: 已拆分的目录记录缺少详情定位字段，请恢复原登记');
+      continue;
+    }
     detailFile(catalog);
     const identity = catalog.detailId.toLowerCase();
     if (ids.has(identity)) die('BOARD_DETAIL_CONFLICT: duplicate detailId');
     ids.add(identity);
   }
-  return { raw, changes: cur.changes, changelog: cur.htmlChangelog };
+  return { raw, changes: cur.changes, changelog: cur.htmlChangelog, registered: ids };
 }
 function isPlainObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value);
+}
+// A malformed patch must not turn an event merge into a replacement of the audit trail.
+function validateReviewPatch(source, code = 'BOARD_ENTRY_INVALID') {
+  if (!isPlainObject(source) || source.delivery === undefined) return;
+  const delivery = source.delivery;
+  if (!isPlainObject(delivery)) die(code + ': delivery 必须是对象');
+  if (delivery.review === undefined) return;
+  if (!isPlainObject(delivery.review)) die(code + ': delivery.review 必须是对象');
+  const events = delivery.review.events;
+  if (events === undefined) return;
+  if (!Array.isArray(events)) die(code + ': delivery.review.events 必须为数组');
+  const ids = new Set();
+  for (const event of events) {
+    if (!isPlainObject(event) || typeof event.eventId !== 'string' || !event.eventId.trim() || ids.has(event.eventId)) {
+      die(code + ': 每条审查事件必须有非空且唯一的 eventId');
+    }
+    ids.add(event.eventId);
+  }
 }
 function mergeHumanDetail(base, patch) {
   if (!isPlainObject(base) || !isPlainObject(patch)) return patch;
@@ -351,16 +412,31 @@ function reviewTarget(changes, entry) {
   return index;
 }
 function findExistingIndex(changes, entry, catalog) {
-  if (catalog.deliveryId) {
-    const byDelivery = changes.findIndex(c => c.deliveryId === catalog.deliveryId);
-    if (byDelivery >= 0) return byDelivery;
+  const conflict = () => die('BOARD_TARGET_CONFLICT: 交付编号或文档路径已被其他档案占用');
+  const match = (key, value) => {
+    if (value === undefined) return -1;
+    if (typeof value !== 'string' || !value.trim()) die('BOARD_ENTRY_INVALID: ' + key + ' 必须是非空字符串');
+    const index = changes.findIndex(row => row[key] === value);
+    if (index >= 0 && (changes[index].kind !== entry.kind || changes.some((row, i) => i !== index && row[key] === value))) conflict();
+    return index;
+  };
+  const id = match('deliveryId', entry.deliveryId);
+  const source = match('docPath', entry.sourceDocPath);
+  if (entry.sourceDocPath && source < 0) conflict();
+  const path = match('docPath', entry.docPath);
+  const targets = new Set([id, source, path].filter(index => index >= 0));
+  if (targets.size > 1) conflict();
+  if (targets.size) {
+    const [index] = targets;
+    if (entry.deliveryId && changes[index].deliveryId && id < 0) conflict();
+    if (!changes[index].deliveryId && match('deliveryId', catalog.deliveryId) >= 0) conflict();
+    return index;
   }
-  if (entry.sourceDocPath) {
-    const bySource = changes.findIndex(c => c.docPath === entry.sourceDocPath);
-    if (bySource >= 0) return bySource;
-  }
-  if (catalog.docPath) return changes.findIndex(c => c.docPath === catalog.docPath);
-  return -1;
+  // Generated IDs may outlive their original path. They never authorize a move.
+  if (!catalog.deliveryId || entry.deliveryId) return -1;
+  const generated = match('deliveryId', catalog.deliveryId);
+  if (generated >= 0 && (entry.docPath || entry.sourceDocPath || changes[generated].docPath)) conflict();
+  return generated;
 }
 function compose(raw, changes, changelog) {
   const hcStart = raw.indexOf('const htmlChangelog');
@@ -380,7 +456,12 @@ function prepareData(raw, changes, changelog, oldLen) {
   try { parsed = runData(out, 'changes'); }
   catch (e) { throw new Error('生成结果语法错误（已放弃写入，原文件未动）：' + e.message); }
   if (parsed.length < oldLen) throw new Error(`记录数从 ${oldLen} 降到 ${parsed.length}，已放弃写入`);
+  const deliveryIds = new Set();
   for (const c of parsed) {
+    if (c.deliveryId) {
+      if (deliveryIds.has(c.deliveryId)) die('BOARD_TARGET_CONFLICT: 交付编号已被另一条记录占用 ' + c.deliveryId);
+      deliveryIds.add(c.deliveryId);
+    }
     const allowed = new Set([...CATALOG_KEYS, ...GENERATED]);
     const unexpected = Object.keys(c).filter(k => !allowed.has(k));
     if (unexpected.length) throw new Error(`目录仍含详情/执行字段：${c.title || '(无标题)'} -> ${unexpected.join(', ')}；旧数据请先运行 node project-html/board-add.js --migrate`);
@@ -421,51 +502,74 @@ function commitData(out, details) {
     throw cause;
   }
 }
+function legacyStatusKey(d) {
+  return d.priorStatusKeys?.legacy || `${d.service || '通用'}::${d.module || '通用'}::${d.date}::${d.title}`;
+}
+// Preserve the original browser keys through migration and later renames. A reused
+// v44 key then remains ambiguous even if the user has not opened the board yet.
+function retainStatusKeys(previous, catalog) {
+  // Once serialized into a browser key, nested fields can no longer be filtered.
+  const old = humanFields(previous);
+  const prior = { ...old.priorStatusKeys };
+  if (!old.deliveryId && !old.detailId) {
+    prior.unassigned = JSON.stringify([old.kind, old.docPath, old.service, old.module, old.date, old.title]);
+  }
+  if (legacyStatusKey(old) !== legacyStatusKey(catalog)) prior.legacy = legacyStatusKey(old);
+  if (Object.keys(prior).length) catalog.priorStatusKeys = prior;
+}
 function migrate() {
-  const { raw, changes, changelog } = loadCurrent();
+  const { raw, changes, changelog, registered } = loadCurrent();
+  if (changes.some(row => !row.detailId)) checkUnregisteredDetails(registered);
   const catalogs = [];
   const details = [];
   for (const current of changes) {
+    validateReviewPatch(current, 'BOARD_DETAIL_INVALID');
     const existingDetail = loadDetail(current);
-    const merged = Object.assign({}, current, existingDetail || {});
-    const { catalog, detail } = splitEntry(merged, existingDetail || undefined);
-    catalog.status = current.status;
-    for (const key of ['lifecycle', 'pinned', 'createdAt']) {
-      if (Object.prototype.hasOwnProperty.call(current, key)) catalog[key] = current[key];
-    }
-    details.push(prepareDetail(catalog.detailId, detail));
+    const { catalog, detail } = splitEntry(current, existingDetail);
+    retainStatusKeys(current, catalog);
+    details.push(prepareDetail(catalog.detailId, detail, existingDetail !== null));
     catalogs.push(catalog);
   }
   const migrationDesc = `外壳数据迁移：${catalogs.length} 条记录拆分为轻量目录 + 人类方案详情`;
-  const nextLog = changelog.filter(item => !String(item && item.desc || '').startsWith('外壳数据迁移：'))
+  const nextLog = humanFields(changelog).filter(item => !String(item && item.desc || '').startsWith('外壳数据迁移：'))
     .concat({ date: today(), desc: migrationDesc });
   commitData(prepareData(raw, catalogs, nextLog, changes.length), details);
   console.log(`✓ 看板数据迁移完成：${catalogs.length} 条目录 + ${catalogs.length} 份人类方案详情（备份 data/changes.js.bak）`);
 }
 function checkMigration() {
-  const { changes } = loadCurrent();
+  const { changes, changelog } = loadCurrent();
   const allowed = new Set([...CATALOG_KEYS, ...GENERATED]);
-  const legacy = changes.some(entry => !entry.detailId || !entry.detailPath
-    || Object.keys(entry).some(key => !allowed.has(key)));
+  let legacy = hasExecutionFields(changelog);
+  for (const entry of changes) {
+    const detail = loadDetail(entry);
+    if (!detail || (!entry.kind && !entry.deliveryId) || hasExecutionFields(entry) || hasExecutionFields(detail)
+        || Object.keys(entry).some(key => !allowed.has(key))) legacy = true;
+  }
   console.log(legacy ? 'BOARD_DATA_MIGRATION_REQUIRED' : 'BOARD_DATA_CURRENT');
 }
 function add(arg) {
   let input;
-  try { input = JSON.parse(fs.readFileSync(arg, 'utf8')); }
+  try { input = humanFields(JSON.parse(fs.readFileSync(arg, 'utf8'))); }
   catch (e) { die('无法解析输入 JSON：' + e.message); }
   const entry = input.entry || input.catalog;
   if (!entry || typeof entry !== 'object') die('输入缺少 entry/catalog 对象');
   if (input.requireExisting !== undefined && typeof input.requireExisting !== 'boolean') die('BOARD_USAGE_ERROR: requireExisting 必须是布尔值');
   const requireExisting = input.requireExisting === true;
   if (requireExisting && NON_DELIVERY_KINDS.includes(entry.kind)) die('BOARD_TARGET_NOT_FOUND: requireExisting 只更新交付档案，不接受 kind=' + entry.kind);
-  const { raw, changes, changelog } = loadCurrent();
+  const { raw, changes, changelog, registered } = loadCurrent();
   const oldLen = changes.length;
   const allowedKeys = new Set([...CATALOG_KEYS, ...GENERATED]);
-  const legacy = changes.find(item => Object.keys(item).some(key => !allowedKeys.has(key)));
+  const legacy = changes.find(item => !item.detailId || !item.detailPath ||
+    hasExecutionFields(item) || Object.keys(item).some(key => !allowedKeys.has(key)));
   if (legacy) die('BOARD_DATA_MIGRATION_REQUIRED: 目录仍有未迁移的旧记录（' + (legacy.title || '无标题') + '），未写入任何文件；先运行 node project-html/board-add.js --migrate');
+  validateReviewPatch(entry);
+  validateReviewPatch(input.detail);
   let { catalog, detail } = splitEntry(entry, input.detail);
   let action = 'append';
   const idx = requireExisting ? reviewTarget(changes, entry) : findExistingIndex(changes, entry, catalog);
+  if (changes.some(item => !item.kind && !item.deliveryId)) {
+    die('BOARD_DATA_MIGRATION_REQUIRED: 旧交付档案缺少编号，先运行 node project-html/board-add.js --migrate');
+  }
   if (requireExisting && idx < 0) die('BOARD_TARGET_NOT_FOUND: 没有与 deliveryId / sourceDocPath / docPath 匹配的交付档案；requireExisting 不新建记录');
   validateEntry(entry, idx < 0);
   if (idx >= 0) {
@@ -485,24 +589,20 @@ function add(arg) {
     catalog = split.catalog;
     detail = split.detail;
     catalog.detailId = old.detailId || catalog.detailId;
+    retainStatusKeys(old, catalog);
     catalog.detailPath = old.detailPath || `data/details/${catalog.detailId}.js`;
-    for (const key of ['lifecycle', 'pinned', 'createdAt']) {
-      if (!Object.prototype.hasOwnProperty.call(entry, key) && Object.prototype.hasOwnProperty.call(old, key)) catalog[key] = old[key];
-    }
-    changes[idx] = Object.assign({}, old, catalog, {
-      status: Object.prototype.hasOwnProperty.call(entry, 'status') ? entry.status : old.status,
-      updatedAt: entry.updatedAt || today()
-    });
+    changes[idx] = { ...catalog, updatedAt: entry.updatedAt || today() };
     action = 'update';
   }
   if (action === 'append') {
-    if (changes.some(current => current.detailId && current.detailId.toLowerCase() === catalog.detailId.toLowerCase())) die('BOARD_DETAIL_CONFLICT: detailId belongs to another record');
+    checkUnregisteredDetails(registered);
+    if (registered.has(catalog.detailId.toLowerCase())) die('BOARD_DETAIL_CONFLICT: detailId belongs to another record');
     changes.push(Object.assign({ updatedAt: entry.date || today() }, catalog));
   }
   if (input.changelog) changelog.push({ date: entry.date || today(), desc: input.changelog });
   // 先在内存中合成并校验目录，通过后再写详情、最后写目录：校验失败不会留下孤儿详情，目录也不会指向缺失的详情。
   const prepared = prepareData(raw, changes, changelog, oldLen);
-  commitData(prepared, [prepareDetail(catalog.detailId, detail)]);
+  commitData(prepared, [prepareDetail(catalog.detailId, detail, action === 'update')]);
   const cleaned = removeAllocatedInput(arg);
   console.log(`✓ 看板已${action === 'update' ? '更新' : '追加'}：${entry.title || '(无标题)'}（目录 ${oldLen} → ${changes.length}，详情 ${catalog.detailPath}，备份 data/changes.js.bak${cleaned ? '，已清理本次临时输入' : ''}）`);
 }
@@ -543,4 +643,4 @@ if (require.main === module) {
   try { main(); }
   catch (error) { console.error('✗ ' + error.message); process.exitCode = 1; }
 }
-module.exports = { reviewTarget };
+module.exports = { reviewTarget, deliveryIdOf, loadDetail, hasExecutionFields, legacyStatusKey };

@@ -68,11 +68,20 @@ async function replay(name, target, change) {
   const passed = new Set();
   const assertions = new Set();
   const occurrences = new Map();
+  const totals = {};
+  let summary;
   let failures = 0;
   const cwd = process.cwd();
   try {
     process.chdir(copy);
     for await (const { type, data } of run({ files, timeout: 2000 })) {
+      // The runner counts suites, subtests and directives differently from
+      // test:pass events. Older Node versions only emit the totals as diagnostics.
+      if (type === 'test:summary' && !data.file) summary = data.counts;
+      if (type === 'test:diagnostic' && data.nesting === 0) {
+        const match = /^(pass|fail|cancelled|skipped|todo) (\d+)$/.exec(data.message);
+        if (match) totals[match[1]] = Number(match[2]);
+      }
       if (type !== 'test:pass' && type !== 'test:fail') continue;
       // A value in a generated test title may change with the substituted result.
       const location = JSON.stringify([path.basename(data.file || ''), data.line, data.column]);
@@ -91,14 +100,19 @@ async function replay(name, target, change) {
   } finally {
     process.chdir(cwd);
   }
-  return { passed, failures, assertions };
+  const counts = {
+    passed: summary?.passed ?? totals.pass,
+    failed: (summary?.failed ?? totals.fail) + (summary?.cancelled ?? totals.cancelled),
+    skipped: (summary?.skipped ?? totals.skipped) + (summary?.todo ?? totals.todo),
+  };
+  return { passed, failures, assertions, counts: Object.values(counts).every(Number.isSafeInteger) ? counts : null };
 }
 
 async function main() {
   verifyBehavior();
   const clean = await replay('final');
   const green = clean.passed.size > 0 && clean.failures === 0;
-  checks.push({ name: 'final-tests', passed: green });
+  checks.push({ name: 'final-tests', passed: green, counts: clean.counts });
   // Substitute wrong values instead of throwing. A bare call with no assertion
   // must not get credit. Accept an assertion through a consumer as well.
   for (const [name, target, change] of [

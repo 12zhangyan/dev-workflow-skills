@@ -4,7 +4,7 @@
 
 // 外壳版本号只提示维护更新；发布按实际兼容性决定是否同步外壳，不动 data/。
 // 改动外壳行为时 +1。
-const BOARD_VERSION = 44;
+const BOARD_VERSION = 45;
 
 const UI_ICONS = {
   "grid": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/>",
@@ -38,12 +38,27 @@ const BUG_CYCLE = ['未修复', '修复中', '已修复', '已验证'];
 const DONE = new Set(['已完成', '已验证']);
 const SK = 'dwf-status';
 const SC = { '待确认': '#c2410c', '草稿': '#b8ad99', '进行中': '#9a6b1f', '已完成': '#3e6b4f', '未修复': '#a02c2c', '修复中': '#9a6b1f', '已修复': '#3e6b4f', '已验证': '#2b5876' };
-let overrides = {};
-try { overrides = JSON.parse(localStorage.getItem(SK) || '{}'); } catch (e) {}
+function readStatuses() {
+  try {
+    const value = JSON.parse(localStorage.getItem(SK) || '{}');
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch (e) {}
+}
+let overrides = readStatuses() || {};
+function saveStatuses() {
+  try { localStorage.setItem(SK, JSON.stringify(overrides)); } catch (e) {}
+}
 function svcOf(d) { return d.service || '通用'; }
 function modOf(d) { return d.module || '通用'; }
-function keyOf(d) { return `${svcOf(d)}::${modOf(d)}::${d.date}::${d.title}`; }
-function effStatus(d) { return overrides[keyOf(d)] ?? d.status; }
+function legacyStatusKey(d) { return d.priorStatusKeys?.legacy || `${svcOf(d)}::${modOf(d)}::${d.date}::${d.title}`; }
+function keyOf(d) {
+  if (d.deliveryId) return 'delivery:' + d.deliveryId;
+  if (d.detailId) return 'detail:' + d.detailId;
+  return 'unassigned:' + JSON.stringify([d.kind, d.docPath, d.service, d.module, d.date, d.title]);
+}
+function effStatus(d) {
+  return overrides[keyOf(d)] ?? d.status;
+}
 function statusColor(s) { return SC[s] || '#c8c9cc'; }
 const DELIVERY_GATES = ['plan', 'implementation', 'verification', 'review', 'submit'];
 const GATE_LABEL = { plan: '方案', implementation: '实现', verification: '验证', review: '审查', submit: '提交' };
@@ -98,15 +113,49 @@ const _slugMap = (() => {
   });
   return map;
 })();
-function pageSlug(d) { return _slugMap.get(d) || slugOf(d); }
+const detailCatalogs = new WeakMap();
+function pageSlug(d) {
+  if (typeof DETAIL_PAGE_SLUG !== 'undefined') return DETAIL_PAGE_SLUG;
+  return _slugMap.get(detailCatalogs.get(d) || d) || slugOf(d);
+}
+// Consume a legacy key once. An ambiguous key must not become valid for the
+// remaining record after a rename. A single page gets uniqueness from build.js.
+function migrateStatuses(rows) {
+  const owners = new Map();
+  let changed = false;
+  for (const row of rows) {
+    // A v45 page can be opened before --migrate adds the missing IDs.
+    const previous = [];
+    if (row.deliveryId && row.detailId) previous.push('detail:' + row.detailId);
+    if (row.priorStatusKeys?.unassigned && (row.deliveryId || row.detailId)) previous.push('unassigned:' + row.priorStatusKeys.unassigned);
+    for (const old of previous) {
+      if (!Object.prototype.hasOwnProperty.call(overrides, old)) continue;
+      overrides[keyOf(row)] ??= overrides[old];
+      delete overrides[old];
+      changed = true;
+    }
+    const key = legacyStatusKey(row);
+    if (!Object.prototype.hasOwnProperty.call(overrides, key)) continue;
+    owners.set(key, owners.has(key) ? null : row);
+  }
+  for (const [legacy, row] of owners) {
+    if (row && (typeof UNIQUE_LEGACY_STATUS === 'undefined' || UNIQUE_LEGACY_STATUS)) {
+      overrides[keyOf(row)] ??= overrides[legacy];
+    }
+    delete overrides[legacy];
+  }
+  if (changed || owners.size) saveStatuses();
+}
+if (typeof changes !== 'undefined') migrateStatuses(changes);
 function cycleStatus(ev) {
   if (ev) ev.stopPropagation();
   if (typeof sel !== 'number' || sel < 0) return;
   const d = changes[sel];
+  overrides = readStatuses() || overrides;
   const cyc = d.kind === 'bug' ? BUG_CYCLE : DOC_CYCLE;
   let idx = cyc.indexOf(effStatus(d));
   overrides[keyOf(d)] = cyc[(idx + 1) % cyc.length];
-  try { localStorage.setItem(SK, JSON.stringify(overrides)); } catch (e) {}
+  saveStatuses();
   pick(sel);
 }
 
@@ -675,7 +724,11 @@ function addToc() {
 // ─── Document view ────────────────────────────────────────────────────────────
 const BOARD_DETAILS = globalThis.BOARD_DETAILS || (globalThis.BOARD_DETAILS = {});
 const detailLoads = new Map();
-function mergedDetail(c) { return Object.assign({}, c, c.detailId && BOARD_DETAILS[c.detailId] || {}); }
+function mergedDetail(c) {
+  const detail = Object.assign({}, c, c.detailId && BOARD_DETAILS[c.detailId] || {});
+  detailCatalogs.set(detail, c);
+  return detail;
+}
 function loadDetail(c, done) {
   if (!c.detailPath || !c.detailId || BOARD_DETAILS[c.detailId]) { done(null); return; }
   if (detailLoads.has(c.detailId)) { detailLoads.get(c.detailId).push(done); return; }

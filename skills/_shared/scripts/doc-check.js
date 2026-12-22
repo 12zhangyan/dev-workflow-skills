@@ -46,23 +46,64 @@ function stripFences(text) {
   return text.replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, (block) => block.replace(/[^\n]/g, ' '));
 }
 
+function linkDestination(value) {
+  const closed = tail => {
+    const ending = /^(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?\s*\)/.exec(tail);
+    return ending && !/\n[ \t]*\n/.test(ending[0]);
+  };
+  if (value.startsWith('<')) {
+    const angle = /^<([^>\n]+)>/.exec(value);
+    return angle && closed(value.slice(angle[0].length)) ? angle[1] : '';
+  }
+  let depth = 0;
+  let end = 0;
+  for (; end < value.length && !/\s/.test(value[end]); end++) {
+    if (value[end] === '\\' && /[()]/.test(value[end + 1])) {
+      end++;
+    } else if (value[end] === '(') {
+      depth++;
+    } else if (value[end] === ')') {
+      if (depth === 0) break;
+      depth--;
+    }
+  }
+  return depth === 0 && closed(value.slice(end)) ? value.slice(0, end) : '';
+}
+
 function collectRefs(text) {
   const refs = [];
   const unparsed = [];
-  const body = stripFences(text);
-  const lines = body.split(/\r?\n/);
-  lines.forEach((line, index) => {
+  const body = stripFences(text).replace(/\r\n/g, '\n');
+  let offset = 0;
+  body.split('\n').forEach((line, index) => {
     const candidates = [];
     for (const match of line.matchAll(/`([^`\n]+)`/g)) candidates.push({ raw: match[1].trim(), linked: false });
-    for (const match of line.matchAll(/\]\(([^)\s]+)\)/g)) candidates.push({ raw: match[1].split('#')[0].trim(), linked: true });
-    for (const { raw, linked } of candidates) {
-      if (!raw || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || /[*?<>{}|$]/.test(raw)) continue;
+    // The destination may start on the very next line. Ignore any following title.
+    for (const opening of line.matchAll(/\]\(\s*/g)) {
+      const destination = body.slice(offset + opening.index + opening[0].length).replace(/^\n[ \t]*/, '');
+      const target = linkDestination(destination);
+      if (target) candidates.push({ raw: target.replace(/\\([()])/g, '$1'), linked: true });
+    }
+    offset += line.length + 1;
+    for (const { raw: original, linked } of candidates) {
+      const [target, anchor = ''] = linked ? original.split(/#(.*)/) : [original];
+      let fragment = anchor;
+      try { fragment = decodeURIComponent(anchor); } catch { /* Keep malformed line claims visible. */ }
+      // Markdown headings such as "L999" can generate a lowercase #l999 anchor.
+      const lineMarker = /\.md$/i.test(target) ? /^L\d/.test(fragment) : /^L\d/i.test(fragment);
+      const raw = lineMarker ? original : target;
+      if (!target || /^[a-z][a-z0-9+.-]*:\/\//i.test(target) || /[*?<>{}|$]/.test(target)) continue;
       // Work indexes percent-encode path components, including spaces, # and parentheses.
-      if (linked && LINK_EXT.test(raw) && !/^[/\\]|:/.test(raw)) {
+      if (linked && LINK_EXT.test(target) && !/^[/\\]|:/.test(target)) {
         try {
-          const parts = raw.replace(/\\/g, '/').split('/').map(decodeURIComponent);
+          const parts = target.replace(/\\/g, '/').split('/').map(decodeURIComponent);
           if (parts.some(part => /[/:\\\x00-\x1f]/.test(part))) throw new Error('invalid link segment');
-          refs.push({ raw, linked, docLine: index + 1, file: parts.join('/'), ranges: [] });
+          const range = lineMarker && fragment.match(/^L(\d+)(?:-L?(\d+))?$/i);
+          // An unsupported line marker still names a file whose existence matters.
+          const unchecked = lineMarker && !range;
+          if (unchecked) unparsed.push({ raw, docLine: index + 1 });
+          const ranges = range ? [[Number(range[1]), Number(range[2] ?? range[1])]] : [];
+          refs.push({ raw, linked, docLine: index + 1, file: parts.join('/'), ranges, unchecked });
         } catch {
           unparsed.push({ raw, docLine: index + 1 });
         }
@@ -111,7 +152,7 @@ function checkRefs(docPath, root) {
         continue;
       }
     }
-    ok += 1;
+    if (!ref.unchecked) ok += 1;
   }
   return { ok, problems, unparsed };
 }
@@ -227,10 +268,7 @@ function runMermaid(filePath) {
 
 function selfTest() {
   const assert = (condition, message) => {
-    if (!condition) {
-      process.stderr.write(`SELF-TEST FAIL: ${message}\n`);
-      process.exit(1);
-    }
+    if (!condition) throw new Error(`SELF-TEST FAIL: ${message}`);
   };
   const good = lintMermaid('flowchart TD\n  A["提交(草稿)"] --> B{校验}\n  B -->|通过| C[入库]\n  B -->|失败| D[返回错误]');
   assert(good.errors.length === 0 && good.nodes === 4 && good.edges === 3, `valid flowchart misread: ${JSON.stringify(good)}`);
@@ -278,6 +316,42 @@ function selfTest() {
     assert(multiResult.ok === 4, `expected 4 ok multi-line refs, got ${multiResult.ok}: ${multiResult.problems.join('; ')}`);
     assert(multiResult.problems.length === 1 && multiResult.problems[0].startsWith('LINE_OUT_OF_RANGE src/App.java:2,4'), `unexpected multi-line problems: ${multiResult.problems.join('; ')}`);
     assert(multiResult.unparsed.length === 1 && multiResult.unparsed[0].raw === 'src/App.java#L2', `unexpected unparsed: ${JSON.stringify(multiResult.unparsed)}`);
+    fs.writeFileSync(multi, '[line](src/App.java#L1) [range](src/App.java#L1-L3) [bad](src/App.java#L999) ' +
+      '[end](src/App.java#L1-L999) [reverse](src/App.java#L3-L2) [unsupported](src/App.java#L1-Lx) ' +
+      '[gone](src/Missing.java#L1-X) [anchor](plan.md#heading) [outside](https://example.com/src/App.java#L999)');
+    const fragments = checkRefs(multi, findRoot(dir));
+    assert(fragments.ok === 3 && fragments.problems.length === 4 &&
+      ['#L999', '#L1-L999', '#L3-L2'].every(marker => fragments.problems.some(problem =>
+        problem.startsWith('LINE_OUT_OF_RANGE src/App.java' + marker + ' '))) &&
+      fragments.problems.some(problem => problem.startsWith('MISSING src/Missing.java#L1-X')) &&
+      fragments.unparsed.length === 2 && fragments.unparsed[0].raw === 'src/App.java#L1-Lx',
+      `linked source ranges must be checked independently: ${JSON.stringify(fragments)}`);
+    fs.writeFileSync(multi, '# L999\n[heading](multi.md#l999) [title](src/App.java#L999 "source") [angle](<src/App.java#L1-L999>)');
+    const titled = checkRefs(multi, findRoot(dir));
+    assert(titled.ok === 1 && titled.problems.length === 2 && titled.problems.every(item =>
+      item.startsWith('LINE_OUT_OF_RANGE src/App.java#L')), `unexpected linked line results: ${JSON.stringify(titled)}`);
+    fs.writeFileSync(path.join(dir, 'src/App(1).java'), 'line\n');
+    fs.writeFileSync(path.join(dir, 'src/App((2)).java'), 'line\n');
+    fs.writeFileSync(multi, '[ok](src/App((2)).java#L1) [escaped](src/App\\(1\\).java#L1)');
+    assert(checkRefs(multi, dir).ok === 2, 'balanced and escaped parentheses must resolve');
+    for (const link of ['( src/App.java#L1-L999 )', '(src/App.java#L1-L999 "source" )',
+      '(src/App((2)).java#L999)', '(src/App.java#L%39%39%39)', '(src/App.java#%4C1-L999)',
+      '(\n  src/App.java#L999 "source")', '( \r\n <src/App.java#L1-L999>\r\n "source")',
+      '(src/App.java#L1-L999 "two \\"words\\"")', '(src/App.java#L1-L999\n "source")', '(src/App(1).java#L999)']) {
+      fs.writeFileSync(multi, '[bad]' + link);
+      assert(checkRefs(multi, dir).problems[0]?.startsWith('LINE_OUT_OF_RANGE'), 'unchecked line range in ' + link);
+    }
+    fs.writeFileSync(multi, '[ok](src/App.java#L1) [bad](\n  src/App.java#L999 "source")\n[empty](\n\nsrc/Missing.java)');
+    const wrapped = checkRefs(multi, dir);
+    assert(wrapped.ok === 1 && wrapped.problems.length === 1 && wrapped.problems[0].includes('doc line 1)'),
+      'wrapped destinations must keep their opening line and stop at a blank line');
+    fs.writeFileSync(multi, '[incomplete](src/App.java#L999\n[also](<src/App.java#L998>\n[link](src/App.java#L1\n)');
+    const unfinished = checkRefs(multi, dir);
+    assert(unfinished.ok === 1 && !unfinished.problems.length, 'an unfinished link is not a line claim');
+    for (const tail of ['\n\n)', '\n \t\n"title")', ' "title\n\ncontinued")', ' "title"\n\n)']) {
+      fs.writeFileSync(multi, '[paragraph](src/App.java#L999' + tail);
+      assert(!checkRefs(multi, dir).problems.length, 'a blank line closes the paragraph before the link');
+    }
     // Extensions outside the allow-list used to vanish silently; a Java web project mixes .jsp/.ftl with .java.
     const exts = path.join(dir, 'exts.md');
     fs.mkdirSync(path.join(dir, 'web'));

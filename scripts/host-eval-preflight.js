@@ -23,6 +23,19 @@ function physicalPath(value) {
   return path.join(physicalPath(parent), path.basename(absolute));
 }
 
+function checkedResultPath(workspace, value) {
+  const output = path.resolve(value);
+  const destination = path.join(physicalPath(path.dirname(output)), path.basename(output));
+  if (within(fs.realpathSync.native(workspace), physicalPath(destination))) {
+    throw new Error('--output must not be inside the supplied workspace; write results outside the source tree');
+  }
+  const target = fs.lstatSync(destination, { throwIfNoEntry: false });
+  if (target && (!target.isFile() || target.nlink !== 1)) {
+    throw new Error('--output must be a regular file without links');
+  }
+  return destination;
+}
+
 function fixturePath(value) {
   if (typeof value !== 'string' || !value || value.includes('\\') || value.includes('\0')
       || path.posix.isAbsolute(value) || path.win32.isAbsolute(value)
@@ -171,7 +184,7 @@ function inspect(args, tools) {
       return 'declared fixture files are present and tracked; undeclared or ignored dependencies are not guaranteed';
     });
     if (args.output) check('result-path', () => {
-      if (within(fs.realpathSync.native(workspace), physicalPath(args.output))) throw new Error('--output must not be inside the supplied workspace; write results outside the source tree');
+      checkedResultPath(workspace, args.output);
       return 'result destination stays outside the supplied workspace; no file written';
     });
   }
@@ -185,4 +198,4 @@ function inspect(args, tools) {
   };
 }
 
-module.exports = { inspect, fixturePath, OUTCOME_VERIFIERS, within, physicalPath };
+module.exports = { inspect, fixturePath, OUTCOME_VERIFIERS, within, physicalPath, checkedResultPath };
