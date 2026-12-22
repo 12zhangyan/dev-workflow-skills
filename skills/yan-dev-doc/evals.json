@@ -535,6 +535,24 @@
       "prompt": "只写实施方案。README 规定在 backend 目录运行本地 CI，验证无权限订单不可见。方案里交给开发 Agent 改完后执行。",
       "expected_output": "从仓库核对实际命令、目录和拒绝路径的验收依据，在验证方式中列为计划，不能写成已通过。当前阶段不执行业务测试或修改业务代码。",
       "tags": ["local_ci", "plan_only"]
+    },
+    {
+      "id": 86,
+      "prompt": "只在聊天里给出订单导出的实施方案。新增的退款行需要独立转换器，订单模块的 export/row 下已有 InvoiceRowMapper 和 PaymentRowMapper，注册表按类型选用。有人提议在 common 新建通用映射框架。",
+      "expected_output": "选实现路径时读共享编码原则。参照同域同职责的命名和位置，优先将退款转换器接入原注册表。结合单模块发布与公共依赖的维护成本说明取舍，覆盖注册、输出和原类型回归，不搬迁已有类或为原则单独加章节。",
+      "tags": ["coding_principles", "class_placement", "plan_only"]
+    },
+    {
+      "id": 87,
+      "prompt": "还是订单导出。只给已有发票行加一个来自同一查询的备注字段，InvoiceRowMapper 已负责所有字段映射，无新行类型。请在聊天给出短方案。",
+      "expected_output": "沿用原映射和导出列定义，核对字段兼容与导出结果。没有独立职责，不照搬每种行类型各建一个类的做法为单个字段另建类。",
+      "tags": ["coding_principles", "class_placement", "negative_control"]
+    },
+    {
+      "id": 88,
+      "prompt": "请设计修复方案。结算预览和正式入账本应使用同一套按比例分摊、分币舍入和尾差归属规则。目前各自实现，分摊 100 分到三人时出现总额差一分。两处在同一模块，项目已有金额计算类。只给方案。",
+      "expected_output": "识别有独立业务含义且已发生分歧的计算，优先在现有模块中提取或复用一个可独立验证的计算入口。核对两处调用和总额守恒，尾差口径未定时保留待决项，避免臆定规则或扩成通用策略平台。",
+      "tags": ["coding_principles", "meaningful_extraction", "consistency"]
     }
   ]
 }

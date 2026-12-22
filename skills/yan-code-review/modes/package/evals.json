@@ -84,7 +84,7 @@
     {
       "id": 12,
       "prompt": "我从一个独立 reviewer 拿到一组 review 结论：一个真实 NPE、一个风格建议、一个权限口径不确定。请 review-fix 汇总成修复交接，不要调用任何外部方法论 Skill。",
-      "expected_output": "应把独立 reviewer 结果作为输入并校验证据。真实 NPE 归并为 CR/IM finding，风格建议无证据或低收益时写 RJ 或 MI，权限口径不确定写 BK；生成 fix-handoff 时保留来源和证据，不能把外部 review 结论当作已关闭或已验证，也不要求额外 Skill。",
+      "expected_output": "校验独立 reviewer 的证据。真实 NPE 按触发条件和影响定级，纯风格建议归 RJ，不列为 Minor，权限口径不确定写 BK。生成 fix-handoff 时保留来源和证据，不把外部结论当作已关闭或已验证，不要求额外 Skill。",
       "tags": [
         "external_review_source",
         "finding_ids",

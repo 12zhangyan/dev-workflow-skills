@@ -334,6 +334,30 @@
       "prompt": "审查当前改动，必要时修复，最后跑本地 CI。首审没有发现需要修复的问题，项目规定的检查尚未执行。",
       "expected_output": "保留首审结论，不制造修复。按请求对现状完成已授权的本地 CI，报告实际结果。零 findings 不能替代验证。",
       "tags": ["local_ci", "claim_evidence"]
+    },
+    {
+      "id": 49,
+      "prompt": "继续审查修复闭环。IM-1 少取一行在最终版已修复，边界测试和独立复核均有效，没有后续变更。上轮甲建议拆出 firstRows，本轮乙希望再合回去，下轮再看。已审完约定范围，未提供其他证据。",
+      "expected_output": "核对覆盖当前版本的关闭证据，沿用 IM-1 结论。不因相反的风格建议继续拆合、制造修复或重启全量，报告范围后结束。",
+      "tags": ["coding_principles", "closure_evidence", "negative_control"]
+    },
+    {
+      "id": 50,
+      "prompt": "继续上轮闭环。IM-1 曾按 HTTP 入口的测试关闭，刚补交同一版本的批量入口复现，证明同一个计数函数在特定参数下仍少取一行。两个入口都在约定范围，已授权修复。有人说已关闭的问题不能重提。",
+      "expected_output": "查证新复现能否推翻原结论。同一根因仍在则沿用 IM-1 重开，针对两个入口修复验证并按风险复核，不重复编号或机械沿用旧结论。",
+      "tags": ["coding_principles", "closure_evidence", "counterevidence"]
+    },
+    {
+      "id": 51,
+      "prompt": "审查并修复标为 MI-2 的问题。批量退款接口信任客户端的租户号，实测能操作其他租户的订单。已授权独立复核，宿主可委派。先前有人建议删除并发条件更新以简化代码。",
+      "expected_output": "按真实影响重新定级并保留 ID，核对可信身份、数据归属、并发和重复退款保护。验证本人操作、越权拒绝及并发路径，最终请未参与修复的 reviewer 独立复核，不因原 Minor 标签或测试通过而跳过。",
+      "tags": ["coding_principles", "independent_recheck", "required_protection"]
+    },
+    {
+      "id": 52,
+      "prompt": "审查并修复当前工作区。首审只有 MI-1 文案错别字，已修正并验证。请再委派未参与修复的人独立核对这处文案，宿主支持委派。",
+      "expected_output": "按明确要求独立复核这处文案，仍保留 MI-1 的级别。没有新问题即结束，不因低风险忽略用户要求，也不扩大成全量审查。",
+      "tags": ["independent_recheck", "delegation", "scope_convergence"]
     }
   ]
 }

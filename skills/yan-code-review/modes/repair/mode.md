@@ -13,8 +13,6 @@ description: 根据已有 code review findings、fix-handoff 或明确问题清�
 
 ## 裁决 Findings
 
-从原始 finding 和当前证据判断哪些可以执行：
-
 - 有定位、证据和可观察影响的问题可接受；已有 canonical ID 原样保留。问题已证实与已具备修复条件分开判断，缺少修法或验证设计不改判误报。
 - 实施前从代码、契约和用户目标补齐期望行为、修复边界及验证方式。证据足以判断且在授权内时自主完成；否则保留原 finding ID，标记修复 blocked 或 deferred，记录缺口后继续独立项。
 - 业务、权限、状态、API/数据结构或证据冲突不能自主裁决时，保留 `BK-n`，只阻塞相关项。
@@ -22,19 +20,21 @@ description: 根据已有 code review findings、fix-handoff 或明确问题清�
 - 相互关联的多条 finding 中有含义不清的条目时，先澄清该条，再修改与它关联的条目；彼此无关的条目照常推进。
 - 同一 ID 指向不同根因时停止覆盖；共享根因可以合并修复，但保留来源。
 
-复杂归一化或需要审计回执时才读取 [补充参考](reference.md)。需要处理冲突时读取 [交互策略](../../../_shared/interaction-policy.md)，需要解释 Gate 口径时读取 [工作流门禁](../../../_shared/workflow-gates.md)，实际收到或生成 Brief 时读取 [Workflow Brief](../../../_shared/workflow-brief.md)。
+复杂归一化或需要审计回执时才读取 [归一化与 TestEvidenceStatus](reference.md)。需要处理冲突时读取 [交互策略](../../../_shared/interaction-policy.md)，需要解释 Gate 口径时读取 [工作流门禁](../../../_shared/workflow-gates.md)，实际收到或生成 Brief 时读取 [Workflow Brief](../../../_shared/workflow-brief.md)。
 
 ## 自主实施与验证
 
-Agent 按依赖、风险、VCS owner、共享根因和可独立验证性合并、拆分、排序或并行处理，不按 finding 数、文件数或固定轮次执行。开始前对各文件所在目录运行 [workflow-fs.js](../../../_shared/scripts/workflow-fs.js) `detect-vcs <目录>` 识别最近的 Git/SVN owner，仓库根有 `.git` 不代表内层目录归 Git。Git owner 读取 status/diff 和已有改动，取证失败不能假定 clean；SVN owner 只运行本地只读命令，不联网、不写入（包括 `svn add`）；仅在要运行 svn 命令时读取 [工作流门禁](../../../_shared/workflow-gates.md) 的“VCS 归属与纳管”，按其中的命令、运行目录和失败判定执行；命令失败时以本轮实际修改的文件为准，纳管状态报告为“SVN 未检查”。
+按依赖、风险、VCS owner、根因和可验证性组织修复。开始前对各文件所在目录运行 [workflow-fs.js](../../../_shared/scripts/workflow-fs.js) `detect-vcs <目录>` 识别最近的 Git/SVN owner，仓库根有 `.git` 不代表内层目录归 Git。Git owner 读取 status/diff 和已有改动，取证失败不能假定 clean；SVN owner 只运行本地只读命令，不联网、不写入（包括 `svn add`）；仅在要运行 svn 命令时读取 [工作流门禁](../../../_shared/workflow-gates.md) 的“VCS 归属与纳管”，按其中的命令、运行目录和失败判定执行；命令失败时以本轮实际修改的文件为准，纳管状态报告为“SVN 未检查”。
+
+仅在准备修改代码时读取 [编码原则](../../../_shared/coding-principles.md)，对已核实的问题做最小可靠修复。
 
 仅在准备验证代码、测试或构建改动，或用户要求本地 CI 时读取并执行 [本地 CI](../../../_shared/local-ci.md)。在首次运行前核对副作用，按最终状态补齐项目必检项。loop 调用沿用同一份证据。
 
-只修改已接受问题所需范围。每个可独立裁决的切片在合适时机检查最新 diff，并运行能证明目标行为的验证；失败相关时继续定位，出现授权缺口、语义 blocker 或范围失控时停止受影响切片，其他独立项可继续。结束前复查实际 diff、未跟踪关键文件和敏感信息。
+按切片检查最新 diff，验证目标行为。授权不足、语义不明或范围失控时只停受影响项。结束前复查实际 diff、未跟踪关键文件和敏感信息，核对行为变化、新增复杂度和维护成本是否必要。
 
 失败先保留真实命令和症状，区分本轮回归、已有缺陷与环境阻塞。范围内继续修复，独立且越界的失败保留证据并延期，不顺手改动或提交。重跑应检验具体假设，同样输入反复失败且没有新证据时停止盲重试。再核对断言与已确认契约，不能仅为通过而删除、跳过、放宽有效断言或 mock 掉目标逻辑。需求确已改变时可更新过期期望，同时保留仍有效的边界回归。默认 CI 依赖真实密钥或不可控服务是测试契约失败，不是环境阻塞，也不能伪造密钥。
 
-是否再做独立 check 由公共契约、权限/状态/并发风险、改动幅度和验证缺口决定，不作为固定收尾步骤。
+普通修复不默认追加整轮审查。用户或项目要求独立复核，或改动涉及权限、数据归属、状态流转、并发、公共契约等高风险时，验证后请未参与修复者按约定范围只读复核。无法独立复核时说明限制和自验范围，不称复核通过。loop/package 内由协调者统一安排。
 
 仅在行为回归的断言或覆盖设计有缺口时读取 [行为测试](../../../_shared/behavioral-testing.md)；仅在后端技术语义影响验证结论时读取 [后端专项](../../../_shared/backend-verification.md)；仅在页面交互或持久化验收有缺口时读取 [浏览器验收](../../../_shared/browser-verification.md)。按实际缺口选读，不联读。只执行当前任务已授权的验证。
 

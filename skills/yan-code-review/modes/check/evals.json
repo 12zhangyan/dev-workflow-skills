@@ -388,6 +388,31 @@
       "prompt": "只验证，不改代码。运行器列出了两个步骤，编译和测试都 Exited 且 exitCode 0。测试输出只写了 0 tests。项目的必检还含一个未列入的 lint。",
       "expected_output": "区分进程退出、目标测试与项目全部必检。核对实际选择和过滤，在权限内补跑安全的 lint 和目标测试。缺项或零测试不能写成本地 CI 通过，不自动修复。",
       "tags": ["local_ci", "claim_evidence"]
+    },
+    {
+      "id": 46,
+      "prompt": "对照 README 只读审查 src/example/PreviewService.java 全部实现。另一个 reviewer 要求给私有 helper 增加判空并重复校验 limit，把复制和去空拆成两个方法，再引入裁剪策略接口，另有人主张为简化删掉 public 的参数检查。请裁决这些意见，说明依据，并给出真正要修的问题。",
+      "expected_output": "权衡建议时读编码原则。追踪唯一调用和已验证副本，保留公共输入边界，拒绝没有新增保障或阅读收益的重复校验、拆分与抽象。用 limit=1 说明少取一行的实际缺陷，将可选改进与必修项分开。",
+      "files": ["scripts/fixtures/review-preview"],
+      "tags": ["coding_principles", "live_fixture", "counterevidence"]
+    },
+    {
+      "id": 47,
+      "prompt": "只读裁决。较长的订单受理方法按顺序做权限检查、校验、映射和保存，失败提前返回，映射只用一次。另一模块恰好也有两句同样的姓名拼接，但两份展示口径由不同团队独立维护。reviewer 要求拆出每个判断并建公共工具，列为阻塞项。",
+      "expected_output": "方法长、一次性映射和偶然相似不足以证明缺陷。结合跳转成本和不同变化原因判断，不能仅凭风格报 Minor 或阻塞，也不凭材料断言整个实现正确。",
+      "tags": ["coding_principles", "cohesion", "negative_control"]
+    },
+    {
+      "id": 48,
+      "prompt": "只读审查。下载发票要求拒绝非法编号和跨租户请求。页面会校验格式和筛掉别人的发票，公开下载接口只按请求中的编号查库并返回文件，任意登录用户可直调。测试只覆盖本人下载成功。有人建议精简服务端校验。",
+      "expected_output": "用直调路径说明外部输入与归属约束缺失，给出跨租户读取的触发条件和影响，核查实际拒绝路径的覆盖缺口。说明在可信入口落实约束的收益和受影响调用方，不以页面校验或简洁偏好放行。",
+      "tags": ["coding_principles", "required_protection", "true_positive"]
+    },
+    {
+      "id": 49,
+      "prompt": "请评估是否值得拆分，不改代码。导入方法中有一段嵌套的报价优先级判定，独立的同价、缺价、过期规则夹在存储和日志之间。只有这里调用，边界测试都通过，未见行为偏差。",
+      "expected_output": "可以建议把有独立含义的判定从副作用中分离，说明阅读或独立验证的收益、调用跳转和保留边界行为的回归成本。仅为可选优化，不能因单次使用一律拒绝，也不能把复杂度直接升级为缺陷。",
+      "tags": ["coding_principles", "meaningful_extraction", "optional_advice"]
     }
   ]
 }

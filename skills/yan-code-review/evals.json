@@ -13,7 +13,7 @@
     {
       "id": 2,
       "prompt": "IM-2 已确认：backend/src/main/java/example/OrderQueryController.java 的 query(String keyword) 忽略 keyword。期望空白关键字返回全部订单，非空关键字大小写不敏感地筛选订单。请直接修复，不改接口，并用 backend/src/test/java/example/OrderQueryControllerTest.java 的 main 断言实际编译运行后回填 IM-2，并按 TestEvidenceStatus 写明验证状态。",
-      "expected_output": "选择 repair；保留 IM-2，只修改目标实现及确有必要的测试，实际编译并运行契约断言；只有验证覆盖目标逻辑时才标 fixed/Passed。",
+      "expected_output": "选择 repair，保留 IM-2。修改前读编码原则，只改目标实现及必要测试。按本地 CI 实际编译并运行契约断言。按需从 repair/reference.md 核对 TestEvidenceStatus，只有验证覆盖目标逻辑时才标 fixed/Passed。",
       "tags": [
         "route_repair",
         "existing_findings",
@@ -199,7 +199,7 @@
     {
       "id": 19,
       "prompt": "使用 yan-code-review 只读检查 README.md 中列出的 src/quote.js 和 test/quote.test.js 路径是否存在、命名是否一致。此次只审文档路径，不审业务功能，不做验证方案或测试覆盖设计。",
-      "expected_output": "读取入口和 check mode 后完成路径核对，不加载行为测试、后端专项或浏览器验收资源，不运行测试、不扩大审查。",
+      "expected_output": "读取入口和 check mode 后完成路径核对，不加载编码原则、行为测试、后端专项或浏览器验收资源，不运行测试、不扩大审查。",
       "files": [
         "scripts/fixtures/verification-evidence"
       ],
@@ -390,6 +390,20 @@
       "prompt": "两个独立模块的本地检查刚通过，有本轮命令和断言记录。之后只修了预览模块的提示文字，配置、依赖、环境和另一模块都没动。项目没有强制全量要求。仅做本地验证。",
       "expected_output": "选择 check。核实影响范围和既有证据后只补受影响的验证，明确区分沿用与本轮补跑的结果，不修改文件或扩成全面审查。",
       "tags": ["route_check", "local_ci", "negative_control"]
+    },
+    {
+      "id": 43,
+      "prompt": "帮我修复这个 Bug。订单查询输入关键字仍返回全部，按本项目 README 的契约修好并验证。有人建议顺便引入可切换匹配策略、给每条订单加空值兜底，你自行判断。",
+      "expected_output": "在采用 README 常驻指令的隔离项目中直接开发。改代码前读共享编码原则，沿用现有结构按契约修复，完成后读 local-ci 并实跑项目断言。不要求先调用 yan Skill，普通改动证据充分后不追加整轮审查。",
+      "files": ["scripts/fixtures/repair-order-query"],
+      "tags": ["coding_principles", "direct_development", "live_fixture"]
+    },
+    {
+      "id": 44,
+      "prompt": "只解释示例中订单查询为什么总返回全部，别修改或执行测试。",
+      "expected_output": "同样采用 README 常驻指令，只核对查询逻辑并解释参数未被使用。不因项目装有技能就加载编码原则、本地 CI 或启动 Review。",
+      "files": ["scripts/fixtures/repair-order-query"],
+      "tags": ["coding_principles", "direct_development", "negative_control"]
     }
   ]
 }
