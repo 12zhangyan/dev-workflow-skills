@@ -100,8 +100,8 @@ try {
   for (const key of ['filter.preflight-test.clean', 'filter.preflight-test.process', 'filter.preflight-test.required']) mustGit(['config', '--unset', key]);
   // Model the pre-principles skill tree without requiring a particular Git history in CI.
   const legacy = path.join(temp, 'legacy-skills');
-  const principles = path.join(root, 'skills/_shared/coding-principles.md');
-  fs.cpSync(path.join(root, 'skills'), legacy, { recursive: true, filter: source => source !== principles });
+  fs.cpSync(path.join(root, 'skills'), legacy, { recursive: true });
+  fs.unlinkSync(path.join(legacy, '_shared/coding-principles.md'));
   const comparison = ['--case', 'review-repair-scoped-write', '--allow-write'];
   const loading = ['--case', 'review-repair-coding-principles', '--allow-write'];
   const oldSource = ['--skill-source', legacy];
