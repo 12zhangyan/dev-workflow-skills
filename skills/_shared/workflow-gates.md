@@ -1,6 +1,6 @@
 ﻿# 证据与门禁边界
 
-本协议只在 VCS、验证或 Gate 结论存在歧义时读取。Gate 是对结论的证据要求，不是必须顺序执行的研发流水线。Agent 可按目标、授权和风险合并、跳过不适用状态、调整方案或并行委派独立切片；主 Agent 负责复核证据和冲突。
+按方案同步、测试分层、VCS 或验证结论的实际需要选读对应章节。Gate 是对结论的证据要求，不是必须顺序执行的研发流水线。Agent 可按目标、授权和风险合并、跳过不适用状态、调整方案或并行委派独立切片；主 Agent 负责复核证据和冲突。
 
 ## 结论所需证据
 
@@ -11,7 +11,7 @@
 - 请求范围内的审查仍有失败/待审单元、未关闭的 Critical/Important、敏感信息、目标验证失败或关键文件未纳管时，不得宣称 Review/Submit 已通过。
 - 材料不足只限制受影响结论；其他有独立证据的切片可以继续。
 
-常用状态名只在交接或机器消费有价值时使用：`Plan / Implementation / VCS / Verification / Review / Submit Gate`，以及 `Passed / Failed / NotProvided / NotRun / EnvironmentBlocked / NotApplicable`。普通任务用自然语言说明即可。
+常用状态名只在交接或机器消费有价值时使用：`Plan / Implementation / VCS / Verification / Review / Submit Gate`，本地 CI 用 `Passed / Failed / Blocked / Skipped / NotRun`。其他交接可保留 `NotProvided / EnvironmentBlocked / NotApplicable`。普通任务用自然语言说明即可。
 
 ## 声明与证据
 
@@ -26,6 +26,12 @@
 | 需求满足 | 逐条对照已确认的需求或验收 | 测试全部通过 |
 | finding 已关闭 | 最新实现与以上对应证据都支持 | 尝试过修复 |
 
+## 方案与实现
+
+用当前任务的明确决定核对同一需求的方案、实现、单测、接口文档与验收条件。需求调整时及时改生效条款，交付前核对最终 diff 和证据。已授权时原位更新，保留稳定编号和必要的旧决定、变更原因，避免新旧规则并列生效。无方案不强制新建。关联不明、仅分析、只读审查或超出限定文件时只报告差异。外部接口文档更新或发布须另有明确授权。
+
+按实际进度标草稿、部分实施或已实施。验证标明证据层级和覆盖范围，如“本地已验证，待联调”。未通过、未执行或规则再变时撤下过时结论。仅在相应验收项实际通过后写该范围已验证，不从代码或本地测试推定真实环境验收。
+
 ## 测试失败归因
 
 需要区分测试契约和本机环境时，再记录 `TestDependencyClass`：
@@ -35,15 +41,23 @@
 - `LiveExternal`：调用真实 SaaS、AI、云或第三方 API，默认不混入普通 CI。
 - `Mixed`：同一命令混合多类依赖，应分别说明已验证和未验证范围。
 
-JDK、Node、构建工具或依赖下载使命令无法启动，可记 `EnvironmentBlocked`。默认测试/CI 本身强依赖未提供的真实凭据或不可控服务，则是测试架构或 CI 契约问题，不能伪装成环境阻塞，也不能注入假密钥绕过。报告前核对命令输出和报告时间，避免把旧测试结果当成本轮证据。
+按上述依赖分层执行，各层分别报告结果和待验证原因。
+
+1. 本地隔离 CI 自动执行适用静态检查、编译和无副作用的 Hermetic 单测。区分 Mock 与内存模拟。子进程、监听端口和回环 HTTP 仍受隔离策略约束。
+2. 受控集成按实际依赖拆出 ServiceBacked、真实 HTTP 和 LiveExternal 验证。需要联调时沿用当前任务仍适用的明确环境，未指定就主动询问，等待时继续本地检查。不能用查询默认值或生产环境代选。分别核实环境选择、连接、执行、数据写入权限。选环境不授权写库、部署、启动服务或发真实消息。遵守项目数据库只读等限制。
+3. 大文件、内存峰值与溢出、真实并发、事务一致性和 MQ 消费等需真实业务或性能验收。列明必要数据规模、预期、观测方法和风险边界。环境和权限齐备后执行允许项，其余标明缺口。集成和验收不混入默认 CI。
+
+工具、权限、隔离策略或依赖阻止执行记 `Blocked`（兼容旧 `EnvironmentBlocked`）。默认测试/CI 本身强依赖未提供的真实凭据或不可控服务，则是测试架构或 CI 契约问题，不能伪装成环境阻塞，也不能注入假密钥绕过。报告前核对命令输出和报告时间，避免把旧测试结果当成本轮证据。
 
 ## VCS 归属与纳管
 
 按每个候选变更文件向上查找最近的 `.svn` 或 `.git`，该工作副本才是 `VCS_OWNER`；只用 `detect-vcs` 这类目录存在性检查判断，外层 Git 的 status 不能代表内层 SVN 文件。Git owner 按组读取 status 和实际 diff；命令失败时保留错误并标记 `VCSStatusUnknown`，不能把空输出当 clean。
 
-SVN owner 只运行本地只读命令：`svn status`、`svn diff`（可加 `--summarize`）、`svn info`，均加 `--non-interactive`，以及不带参数的 `svnversion`（它不支持 `--non-interactive`，加了会报 invalid option）。它们只读工作副本内的原始副本，不连服务器。命令在 `detect-vcs` 返回的 SVN 工作副本根目录运行，或直接传入该工作副本内的改动文件路径；不在外层 Git 根目录等非工作副本位置运行。退出码为 0 也不等于成功：标准错误出现 `svn: warning`（如 `W155007` not a working copy），或 `svnversion` 输出 `Unversioned directory` 等非修订号结果时，按命令失败处理。禁止联网命令（`log`、`blame`、`update`、`status -u`、带 `-r`/`-c` 的 `diff`、远端 URL）和写入命令（`add`、`commit`、`revert`、`cleanup`、`upgrade`、`resolve`、`delete`、`move`、`propset`、`lock`）。
+SVN 检查只运行本地只读命令：`svn status`、`svn diff`（可加 `--summarize`）、`svn info`，均加 `--non-interactive`，以及不带参数的 `svnversion`（它不支持 `--non-interactive`，加了会报 invalid option）。它们只读工作副本内的原始副本，不连服务器。命令在 `detect-vcs` 返回的 SVN 工作副本根目录运行，或直接传入该工作副本内的改动文件路径；不在外层 Git 根目录等非工作副本位置运行。退出码为 0 也不等于成功：标准错误出现 `svn: warning`（如 `W155007` not a working copy），或 `svnversion` 输出 `Unversioned directory` 等非修订号结果时，按命令失败处理。禁止联网命令（`log`、`blame`、`update`、`status -u`、带 `-r`/`-c` 的 `diff`、远端 URL）和写入命令（`add`、`commit`、`revert`、`cleanup`、`upgrade`、`resolve`、`delete`、`move`、`propset`、`lock`）。
 
 本地命令成功时与 Git 同口径：按 status/diff 确定改动与纳管，`?` 的应纳管文件同样标 `VCSGateBlocked`；基线写 `svnversion` 原样结果，混合修订（如 `0:1M`）不改写成单一修订，也不改用 `svn info` 的修订号代替。命令不存在、报错（如工作副本格式与客户端版本不匹配）或要求认证时保留错误、不重试变体：改动范围改以用户提供的文件清单或 patch 和本轮实际修改的文件为准，缺少时列为材料缺口；纳管与基线报告为“SVN 未检查”，不写 clean，不宣称可提交。
+
+项目支持交付清单时区分实际改动、回归输入和任务外修改。用户手工提交后按原清单只读核对逐文件状态、内容与修订变化，保留分批提交证据。工作副本不证明远端内容或提交归属。
 
 按项目规则应纳管的范围内新增源码、测试、配置、OpenAPI、SQL/XML 或正式文档尚未纳管时，仍可读取、修复和验证，但标记 `VCSGateBlocked`，不得宣称可提交。明确排除或仅本地保留的产物不因此阻塞。任何 add 操作都遵循当前项目规则和用户授权，只使用逐文件清单；禁止 `git add .`、目录级兜底、顺带纳管、自动 commit 或 push。
 

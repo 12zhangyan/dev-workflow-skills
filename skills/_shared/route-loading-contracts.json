@@ -443,6 +443,10 @@
             "guard": "CodeMap 实际落盘后才读取并执行"
           },
           {
+            "target": "skills/_shared/coding-principles.md",
+            "guard": "共享入口按[编码原则]"
+          },
+          {
             "target": "skills/yan-project-analysis/modes/understanding/impact-output.md",
             "guard": "`ImpactAnalysis` 在形成结论时才读取"
           },

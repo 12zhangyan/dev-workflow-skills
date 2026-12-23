@@ -26,7 +26,7 @@ description: 根据已有 code review findings、fix-handoff 或明确问题清�
 
 按依赖、风险、VCS owner、根因和可验证性组织修复。开始前对各文件所在目录运行 [workflow-fs.js](../../../_shared/scripts/workflow-fs.js) `detect-vcs <目录>` 识别最近的 Git/SVN owner，仓库根有 `.git` 不代表内层目录归 Git。Git owner 读取 status/diff 和已有改动，取证失败不能假定 clean；SVN owner 只运行本地只读命令，不联网、不写入（包括 `svn add`）；仅在要运行 svn 命令时读取 [工作流门禁](../../../_shared/workflow-gates.md) 的“VCS 归属与纳管”，按其中的命令、运行目录和失败判定执行；命令失败时以本轮实际修改的文件为准，纳管状态报告为“SVN 未检查”。
 
-仅在准备修改代码时读取 [编码原则](../../../_shared/coding-principles.md)，对已核实的问题做最小可靠修复。
+仅在准备修改代码时读取 [编码原则](../../../_shared/coding-principles.md)，先按风险核对共享入口影响，再做最小可靠修复。关联方案按[方案与实现](../../../_shared/workflow-gates.md#方案与实现)核对，仅在授权内同步。
 
 仅在准备验证代码、测试或构建改动，或用户要求本地 CI 时读取并执行 [本地 CI](../../../_shared/local-ci.md)。在首次运行前核对副作用，按最终状态补齐项目必检项。loop 调用沿用同一份证据。
 
