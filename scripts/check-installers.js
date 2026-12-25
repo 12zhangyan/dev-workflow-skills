@@ -571,12 +571,28 @@ function smokeSharedBoundary(tempRoot) {
   if (hashTree(home) !== installed) fail('doctor modified an installation');
   core('status');
 
+  if (!result.stdout.includes('DIVERGED\tyan-dev-doc')) fail('doctor missed independent drift');
   const linkedHome = path.join(tempRoot, 'linked-home');
   const protectedDirectory = path.join(tempRoot, 'protected-legacy');
   fs.mkdirSync(linkedHome);
   fs.mkdirSync(protectedDirectory);
   fs.writeFileSync(path.join(protectedDirectory, 'marker'), 'preserve');
   try {
+    const alias = path.join(home, '技能 联接');
+    const kind = process.platform === 'win32' ? 'junction' : 'dir';
+    const name = 'yan-code-review';
+    const linked = path.join(home, '.codex', 'skills', name);
+    fs.symlinkSync(path.join(shared, name), alias, kind);
+    fs.symlinkSync(alias, linked, kind);
+    const aliases = core('doctor').stdout;
+    if (!aliases.includes('ALIAS\tcodex\t' + name + '\tagents') || !aliases.includes('USE_REALPATH\tcodex\t' + name)
+        || aliases.includes('DUPLICATE\t' + name + '\t')) fail('doctor missed chained junction or missing sibling');
+    const helper = path.join(fs.realpathSync.native(linked), '..', '_shared', 'scripts', 'workflow-fs.js');
+    const resource = run(process.execPath, [helper, 'resolve-skill-file', name, 'modes\\check\\mode.md'],
+      { cwd: root }, 'resolve through chained aliases').stdout.trim();
+    if (path.resolve(resource) !== path.resolve(shared, name, 'modes/check/mode.md')) fail('wrong mode resource');
+    run(process.execPath, [helper, 'resolve-skill-file', name, '../_shared/workflow-gates.md'],
+      { cwd: root }, 'reject unsafe resource', 1);
     fs.symlinkSync(protectedDirectory, path.join(linkedHome, '.agents'), process.platform === 'win32' ? 'junction' : 'dir');
     const protectedHash = hashTree(protectedDirectory);
     run(process.execPath, ['scripts/install-core.js', 'install', '--home', linkedHome, '--source', root],

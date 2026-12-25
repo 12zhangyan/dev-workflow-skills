@@ -9,7 +9,7 @@ description: 根据已有 code review findings、fix-handoff 或明确问题清�
 
 在用户授权范围内关闭有证据的问题，并用最新 diff、验证结果和 VCS 状态证明结果。可修改 accepted finding 所需的代码和测试；不提交、不写数据库、不覆盖或格式化无关改动。
 
-输入必须包含可定位的问题。只有方案、review task 或未形成 finding 的 diff 时不修复；用户要求从审查开始则回到 `check` 或 `loop`。
+按本轮限定和排除项对齐最近的问题清单，保留原 ID。输入必须包含可定位的问题。只有方案、review task 或未形成 finding 的 diff 时不修复；用户要求从审查开始则回到 `check` 或 `loop`。
 
 ## 裁决 Findings
 

@@ -31,7 +31,7 @@ function findVcs(start) {
 function skillRoots() {
   const home = process.env.USERPROFILE || process.env.HOME || '';
   return [
-    path.resolve(__dirname, '..', '..'),
+    path.resolve(fs.realpathSync.native(__dirname), '..', '..'),
     process.env.DEV_WORKFLOW_SKILLS_ROOT,
     home && path.join(home, '.agents', 'skills'),
     home && path.join(home, '.claude', 'skills'),
@@ -165,12 +165,21 @@ if (command === 'help' || command === '--help' || command === '-h') {
   process.stdout.write(JSON.stringify({ ...result, root: result.root.replace(/\\/g, '/') }) + '\n');
 } else if (command === 'resolve-skill-file') {
   if (args.length !== 2 || !args[0] || !args[1]) fail('usage: resolve-skill-file <skill-name> <relative-path>');
-  for (const skillsRoot of skillRoots()) {
-    const candidate = path.join(skillsRoot, args[0], args[1]);
-    if (fs.existsSync(candidate)) {
-      process.stdout.write(path.resolve(candidate).replace(/\\/g, '/') + '\n');
-      process.exit(0);
+  const [name, file] = args;
+  if (!/^[\w-][\w.-]*$/.test(name) || /^(?:[\\/]|[a-z]:)/i.test(file) || file.split(/[\\/]/).includes('..')) {
+    fail('expected a skill name and a path inside it');
+  }
+  for (const skillsRoot of new Set(skillRoots())) {
+    const directory = path.join(skillsRoot, name);
+    const candidate = path.join(directory, ...file.split(/[\\/]/));
+    if (!fs.existsSync(candidate)) continue;
+    const real = fs.realpathSync.native(candidate);
+    const rel = path.relative(fs.realpathSync.native(directory), real);
+    if (path.isAbsolute(rel) || rel.split(path.sep)[0] === '..' || !fs.statSync(real).isFile()) {
+      fail('expected a regular resource inside the skill');
     }
+    process.stdout.write(real.replace(/\\/g, '/') + '\n');
+    process.exit(0);
   }
   fail(`skill file not found: ${args[0]}/${args[1]}`);
 } else if (command === 'lookup-delivery') {

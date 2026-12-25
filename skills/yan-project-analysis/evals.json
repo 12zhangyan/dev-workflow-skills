@@ -140,6 +140,32 @@
         "incomplete_evidence",
         "neighbor_negative"
       ]
+    },
+    {
+      "id": 15,
+      "prompt": "这个接口支持按 Tender 号查询吗？",
+      "expected_output": "定向核对参数、入口和查询条件，给出依据，不启动代码地图、需求分析或设计。",
+      "tags": [
+        "negative_control",
+        "zero_write"
+      ]
+    },
+    {
+      "id": 16,
+      "prompt": "为啥这个请求报错？",
+      "expected_output": "只读排查，必要时选 incident。说明已证实原因或可区分假设的取证项，不落盘、不改码、不发布看板。",
+      "tags": [
+        "route_incident",
+        "zero_write"
+      ]
+    },
+    {
+      "id": 17,
+      "prompt": "把刚才的接口说明改成给前端转发的一段话。",
+      "expected_output": "按已核实的上下文直接给可转发文案，不启动工作流或外发。",
+      "tags": [
+        "negative_control"
+      ]
     }
   ]
 }

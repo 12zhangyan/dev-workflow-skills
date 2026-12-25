@@ -74,9 +74,9 @@ Codex 不要输入 `/yan-dev-doc` 或 `$yan-dev-doc`。本仓库的 Codex 推荐
 |------------|--------------|----------|
 | 开发前通过对话、文档、图片或代码片段详细分析和澄清需求 | `yan-requirement-analysis` | `requirements.md` 记录功能点、现状差异、验收标准和待确认问题；不出技术方案，不写看板 |
 | 明确要求先出开发方案，或高风险决策必须先评审 | `yan-dev-doc` | 核心产物为 md，落盘后默认同步看板档案；契约变化时按需生成 OpenAPI |
-| 分析项目：incident 记录 Bug；business 梳理测试业务流；understanding 理解调用链或做零写入影响分析 | `yan-project-analysis` | 沿用 `docs/bugs`、`docs/biz-flow`、`docs/code-reading` 路径；按目标只加载一个 mode |
+| 分析项目：incident 记录 Bug；business 梳理测试业务流；understanding 理解调用链或做零写入影响分析 | `yan-project-analysis` | 局部问答直接答，排错默认只读，明确记录时写入需求目录的 `analysis/` |
 | 审查代码：package 组织多 AI；check 只读审查；repair 按 findings 修复；loop 单 AI 闭环 | `yan-code-review` | 任务包、结构化 findings、修复与验证结果；按授权边界只加载一个 mode |
-| 把当前对话交给另一段 AI 对话继续 | `yan-conversation-handoff` | `docs/handoffs/YYYY-MM-DD/<task>-handoff.md` |
+| 把当前对话交给另一段 AI 对话继续 | `yan-conversation-handoff` | 需求目录的 `handoff.md` |
 
 旧名称仍可作为迁移别名理解：`bug-fix / biz-flow / code-reading` 分别映射到 `yan-project-analysis` 的 `incident / business / understanding`；`review-fix / review-check / review-repair / review-loop` 分别映射到 `yan-code-review` 的 `package / check / repair / loop`。安装器默认执行干净替换：先将这些已知旧名称移出公开发现入口，再清理本发行版的现行 Skill，最后复制新版。
 
@@ -247,7 +247,7 @@ $installer = irm "https://raw.githubusercontent.com/12zhangyan/dev-workflow-skil
 - 共用 agents 目标由 Node 安装器确定性移除安装副本 `SKILL.md` 文件头 BOM；无法完成时安装直接失败，不再静默跳过。
 - 仓库源码中的 `skills/**/*.md` 保留 UTF-8 BOM，用于兼容部分 Windows 工具读取中文；Windows PowerShell 5.1 读取其他无 BOM 的 UTF-8 文档时，请显式使用 `Get-Content -Encoding UTF8`。
 - 共用目录与旧宿主目录同时存在同名 Skill 时，诊断将其列为重复；安装不会自动迁移、清理旧目录。
-- `doctor` 默认检查 `agents / claude / cursor / codex` 四个目录，输出 `ROOT` / `MANIFEST`、旧宿主 `LEGACY_ROOT` 和同名 `DUPLICATE`。重复副本不再视作预期镜像；它不迁移、不删除、不覆盖。
+- `doctor` 默认检查 `agents / claude / cursor / codex` 四个目录，输出 `ROOT` / `MANIFEST`、旧宿主 `LEGACY_ROOT` 和同名 `DUPLICATE`。同一真实目录的联接标为 `ALIAS`。独立副本按内容标 `IDENTICAL` 或 `DIVERGED`。看到 `USE_REALPATH` 时先解析入口的真实路径，再定位同级 `_shared`。诊断只读。
 
 ## 维护这个仓库
 
@@ -295,7 +295,7 @@ node scripts/check-git-diff.js
 - 改入口、mode 或其直引资料时，同步 [route-loading-contracts.json](skills/_shared/route-loading-contracts.json) 并运行 `node scripts/check-route-loading.js`；它逐路由校验允许的直接 Markdown 资料、选择/条件 guard、兼容索引、eval 绑定和资源字符预算，禁止矛盾式全量预读以及根路由绕过 mode。`node scripts/check-route-loading.js --report` 输出当前入口体积、直引数量和预算利用率基线；字符数是静态回归指标，不冒充模型 token 实测。
 - `node scripts/run-host-evals.js --preflight --host codex --case <场景> --workspace <Git 根目录>` 离线预检配置、技能资源、干净提交基线、`required_fixture_paths` 声明的必要文件和结果路径，只读文件与 Git，不启动宿主、克隆、运行评分器、下载依赖或联网。报告分为 `verified / invalid / unresolved`；发现无效项退出 1，凭据、服务和忽略的依赖保持未验证，不能当作模型结果。`--output` 仅校验目的地，预检报告始终输出到 stdout。真实运行自动复用预检；脏工作区须先在独立夹具保留需要测试的内容，不自动提交或清理原项目。
 - `node scripts/run-host-evals.js --probe` 只探测 Claude Code、Cursor Agent、Codex CLI 与安装清单，不调用模型。真实抽样显式传 `--live --host <host> --case <场景> --workspace <Git 工作区>`；运行器在临时 Git clone 中执行，并把当前 checkout 的 `skills/` 复制到 clone 内 Git 忽略的只读评估目录，避免宿主沙箱访问用户目录，也不改传入工作区。可写场景还必须传 `--allow-write`，并校验声明的写入范围、中文路径下的目标产物内容、路由、退出状态与工作区漂移；副作用检查比较前后 HEAD、语义索引、受保护 Git 元数据和文件哈希，包含忽略文件及 Skill 快照；已提交改动和快照篡改也会失败。检查只证明最终状态差异，不能证明没有短暂写入或外部副作用，不能代替宿主沙箱。文本正反向断言只代表输出信号，仍需人工核对业务语义；声明了 outcome verifier 的场景另对实际实现执行独立行为检查（当前为分页 fixture），评分器也不得改工作区。结果保留声明产物的路径、大小和 SHA-256；单文件不超过 64 KiB、总计不超过 256 KiB 时同时保留正文，超限或产物缺失明确注明，不凭空补全文本。宿主诊断仅保留有界首尾摘要。
-- 自然触发用 `--invocation catalog|native`，样例为 `natural-review-selection` 和 `natural-no-skill-control`。`catalog` 只提供四个入口的发现元数据，让 Agent 自选或不选，适用于三个宿主适配器；它验证目录内选择，不能证明宿主自动发现。`native` 把快照安装到隔离 clone 的 `.agents/skills`，按安装约定去入口 BOM；任务不点名技能或路由，当前仅 Codex 适配器支持以完成的 JSON 命令事件核验入口读取。回执必须指向本次快照；只自报、读失败或读用户目录都不算原生发现通过。命令识别是针对该 fixture 的证据检查，不是任意 shell 的安全审计。
+- 自然触发用 `--invocation catalog|native`，样例为 `natural-review-selection` 和 `natural-no-skill-control`。`catalog` 只提供五个入口的发现元数据，让 Agent 自选或不选，适用于三个宿主适配器；它验证目录内选择，不能证明宿主自动发现。`native` 把快照安装到隔离 clone 的 `.agents/skills`，按安装约定去入口 BOM；任务不点名技能或路由，当前仅 Codex 适配器支持以完成的 JSON 命令事件核验入口读取。回执必须指向本次快照；只自报、读失败或读用户目录都不算原生发现通过。命令识别是针对该 fixture 的证据检查，不是任意 shell 的安全审计。
 - 新旧版本比较可传 `--skill-source <旧版完整 skills 目录>`，任务与评分器保持当前版本。快照排除 eval 答案和契约评分文件；结果记录 Skill/任务/评分契约/评分器指纹、fixture revision、宿主版本、入口、模型和 reasoning effort。Codex 比较时显式固定 `--model <模型> --effort <强度>`；用 `node scripts/compare-host-evals.js <old.json> <new.json>` 检查记录条件是否一致，默认模型、缺少条件、不同 grader 或宿主进程未完成会拒绝比较。相同记录条件不能排除未记录的宿主配置和服务波动；一组通过样例只支持未见回归，不能宣称总体提升。
 - 用[订单查询样例](scripts/fixtures/repair-order-query/README.md)比较修复行为时，新旧两边都选 `--case review-repair-scoped-write`。单独验证新版是否加载编码原则时选 `--case review-repair-coding-principles`，它额外要求快照包含 `_shared/coding-principles.md` 且加载回执列出该文件。两项都需要 `--allow-write`。
 - 最小加载 live 案例为 `review-check-minimal-loading`、`analysis-incident-minimal-loading`、`handoff-minimal-loading`、`dev-doc-compact-minimal-loading`。它们要求宿主自报实际打开的 `LOADED_RESOURCES`（不等同于独立工具调用审计），校验必需/禁止资料和资源数上限，并在 JSON 结果记录耗时、输出字符数、加载资料数与 Skill 快照来源。不可用宿主只能报告 probe 状态，不能用静态检查冒充 live 结果。宿主失败、超时或输出截断错误时，JSON 的 `assessment.passed` 与退出码一致判为失败，即使输出满足文本断言。

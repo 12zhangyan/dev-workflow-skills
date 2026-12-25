@@ -856,6 +856,7 @@ function statusTarget(sourceRoot, home, targetName) {
 
 function doctor(sourceRoot, home, targets) {
   const skillOwners = new Map();
+  const managed = new Set(sourceSkillNames(sourceRoot));
   const orderedTargets = Object.keys(TARGETS).filter((targetName) => targets.includes(targetName));
   for (const targetName of orderedTargets) {
     const target = TARGETS[targetName];
@@ -866,20 +867,48 @@ function doctor(sourceRoot, home, targets) {
     process.stdout.write(`MANIFEST\t${targetName}\t${manifest.state}\t${manifest.version}\t${manifest.notes.join(',') || '-'}\n`);
     if (rootState === 'MISSING') continue;
     if (targetName !== 'agents') process.stdout.write('LEGACY_ROOT\t' + targetName + '\tREAD_ONLY\n');
-    const names = fs.readdirSync(skillsRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name !== '.yan-backups')
-      .map((entry) => entry.name)
-      .sort();
-    for (const name of names) {
-      if (LEGACY_NAMES.has(name)) process.stdout.write(`LEGACY\t${targetName}\t${name}\tPRESENT\n`);
+    const entries = fs.readdirSync(skillsRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const name = entry.name;
+      if (name === '.yan-backups' || !(entry.isDirectory() || (entry.isSymbolicLink() && managed.has(name)))) continue;
+      if (LEGACY_NAMES.has(name)) process.stdout.write('LEGACY\t' + targetName + '\t' + name + '\tPRESENT\n');
+      const dir = path.join(skillsRoot, name);
+      let real;
+      try {
+        real = fs.realpathSync.native(dir);
+        if (!fs.statSync(real).isDirectory()) throw new Error('not a directory');
+      } catch {
+        process.stdout.write('UNRESOLVED\t' + targetName + '\t' + name + '\n');
+        continue;
+      }
+      if (managed.has(name) && name !== '_shared') {
+        const resource = path.join('_shared', 'scripts', 'workflow-fs.js');
+        const sibling = path.join(path.dirname(real), resource);
+        const visible = path.join(skillsRoot, resource);
+        if (!fs.existsSync(sibling)) process.stdout.write('MISSING_SHARED\t' + targetName + '\t' + name + '\n');
+        else if (!fs.existsSync(visible) || fs.realpathSync.native(visible) !== fs.realpathSync.native(sibling)) {
+          process.stdout.write('USE_REALPATH\t' + targetName + '\t' + name + '\n');
+        }
+      }
       if (!skillOwners.has(name)) skillOwners.set(name, []);
-      skillOwners.get(name).push({ target: targetName });
+      const owners = skillOwners.get(name);
+      const alias = owners.find(o => o.real === real);
+      if (alias) process.stdout.write('ALIAS\t' + targetName + '\t' + name + '\t' + alias.target + '\n');
+      else owners.push({ target: targetName, real });
     }
   }
   for (const [name, owners] of [...skillOwners.entries()].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))) {
     if (owners.length < 2) continue;
     const targetsText = owners.map((owner) => owner.target).join(',');
-    process.stdout.write(`DUPLICATE\t${name}\t${targetsText}\n`);
+    process.stdout.write('DUPLICATE\t' + name + '\t' + targetsText + '\n');
+    if (managed.has(name)) {
+      try {
+        const copies = new Set(owners.map(o => hashTree(o.real, true)));
+        process.stdout.write((copies.size === 1 ? 'IDENTICAL' : 'DIVERGED') + '\t' + name + '\n');
+      } catch {
+        process.stdout.write('UNVERIFIED\t' + name + '\n');
+      }
+    }
   }
 }
 

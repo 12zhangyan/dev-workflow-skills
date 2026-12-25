@@ -1,6 +1,6 @@
 ﻿---
 name: yan-code-review
-description: 代码审查、本地 CI 与 findings 闭环。用于验证当前改动、只读找问题、修复已有 findings、审查并修复，以及独立多 reviewer 或结果汇总。未授权修改时只读。兼容 review-check、review-repair、review-loop、review-fix。
+description: 只读审查、本地 CI、提交前后核对、修复指定 findings、审查并修复或组织独立评审。未授权修改保持只读。普通开发、局部问答不触发。兼容 review-check、review-repair、review-loop、review-fix。
 ---
 
 # Code Review
@@ -13,12 +13,12 @@ description: 代码审查、本地 CI 与 findings 闭环。用于验证当前�
 
 | 意图 | 模式 | 权限 |
 |---|---|---|
-| 只跑本地 CI、只审查、找问题，或没有明确修改授权 | `check` | 不改源码，只按请求验证或审查 |
-| 已有 findings/明确问题，只要求修复 | `repair` | 可改问题涉及的代码与测试 |
+| 仅验证、核对提交、只读 Review 或找问题 | `check` | 不改源码，只按请求验证或审查 |
+| 只修复指定的已有问题 | `repair` | 可改问题涉及的代码与测试 |
 | 明确要求审查并按需修复（可附带已知 findings 作为首审输入） | `loop` | 可在授权范围内修改 |
 | 独立多 reviewer、外部分发、汇总结果或修复交接 | `package` | 可写必要协作产物，不改业务代码 |
 
-旧名称映射：`review-check` → `check`，`review-repair` → `repair`，`review-loop` → `loop`，`review-fix` → `package`（生成任务包与修复交接，不直接改代码）。模糊的 review 请求选择 `check`；同任务 Brief 的 `next` 可在证据吻合时指向 `package`，但 Brief 不能授予修复权限。旧 Brief 字段只读兼容。
+旧名称映射：`review-check` → `check`，`review-repair` → `repair`，`review-loop` → `loop`，`review-fix` → `package`（生成任务包与修复交接，不直接改代码）。模糊 review 选 `check`。当前明确意图优先，同任务 Brief 仅作线索，不能授权或自动重开协作。
 
 确定模式后只读取对应入口：
 
@@ -41,4 +41,4 @@ description: 代码审查、本地 CI 与 findings 闭环。用于验证当前�
 
 ## 输出
 
-先给用户结论、关键证据、实际改动/验证和仍未关闭的风险。每条 finding 以 check mode 定义的稳定 ID 开头，后接严重度、定位、问题与当前状态，例如 `IM-1（Important）src/a.js:12 — 未校验归属 — 已修复`；不改用 `F1`、`#1` 等自拟编号。仅在路由可能含混、需要机器交接或用户要求审计格式时补 `CodeReviewMode`、状态标签或完整回执；下一动作按真实缺口给出，可以没有，也可以有多个可独立推进的动作。
+先给结论、关键证据、改动、验证和风险。finding 沿用 check 定义的稳定 ID，注明严重度、定位、影响和状态。仅路由含混、机器交接或用户要求时补 `CodeReviewMode` 和状态字段。

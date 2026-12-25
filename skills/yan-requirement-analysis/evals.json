@@ -146,6 +146,15 @@
         "requirement_document",
         "acceptance_coverage"
       ]
+    },
+    {
+      "id": 17,
+      "prompt": "按确认好的方案直接开发。顺便问一下上次为什么选精确匹配？",
+      "expected_output": "回答依据，保留已确认方案继续实施。局部追问不推翻决定，不重开需求澄清。",
+      "tags": [
+        "negative_control",
+        "direct_development"
+      ]
     }
   ]
 }

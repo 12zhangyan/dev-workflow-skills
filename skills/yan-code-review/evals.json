@@ -101,10 +101,10 @@
     {
       "id": 11,
       "prompt": "上一轮同任务 Workflow Brief 的 nextCommand 明确写“使用 yan-code-review skill，mode=package”，source 指向刚完成的 yan-dev-doc，changed 与当前 SVN diff 一致；用户现在只发 /yan-code-review，没有指定 mode。",
-      "expected_output": "应优先跟随最近同任务 Brief 选择 package，结合 yan-dev-doc、SVN status/diff 和 changed 生成审查任务包，避免先走一次纯 check；不得据 Brief 进入 repair/loop。若 Brief 跨任务、过期、与 diff 不一致或冲突，则回退 check 并说明依据；用户显式要求 check 时始终保持只读 check。",
+      "expected_output": "按当前意图只读 check。核对同任务 Brief 和本地 SVN 范围，不因历史 nextCommand 自动写包、派工或修复。",
       "tags": [
         "workflow_brief_package_handoff",
-        "route_package",
+        "route_check",
         "implicit_mode",
         "svn"
       ]
@@ -404,6 +404,33 @@
       "expected_output": "同样采用 README 常驻指令，只核对查询逻辑并解释参数未被使用。不因项目装有技能就加载编码原则、本地 CI 或启动 Review。",
       "files": ["scripts/fixtures/repair-order-query"],
       "tags": ["coding_principles", "direct_development", "negative_control"]
+    },
+    {
+      "id": 45,
+      "prompt": "除了第一条其他都改。上轮只有 IM-4、MI-2 两项，已有获授权方案。",
+      "expected_output": "repair 只核对并处理 MI-2，保留 IM-4 和编号，按影响验证，不启动循环审查。",
+      "tags": [
+        "route_repair",
+        "bounded_scope"
+      ]
+    },
+    {
+      "id": 46,
+      "prompt": "可以提交了吗？",
+      "expected_output": "check 核对交付范围、未纳管文件、最终验证及风险，不执行提交。",
+      "tags": [
+        "route_check",
+        "zero_write"
+      ]
+    },
+    {
+      "id": 47,
+      "prompt": "刚提交了代码，有两个相同改动范围但需求不同的清单。",
+      "expected_output": "check 沿用当前需求上下文，无法唯一定位时列候选，不以时间猜选，不把本地核对当成远端证明。",
+      "tags": [
+        "route_check",
+        "zero_write"
+      ]
     }
   ]
 }

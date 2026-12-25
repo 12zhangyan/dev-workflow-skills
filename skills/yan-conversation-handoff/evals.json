@@ -226,6 +226,15 @@
         "negative_control",
         "zero_write"
       ]
+    },
+    {
+      "id": 28,
+      "prompt": "压缩前已完成 A，后又取消 B 并改做 C，请给出聊天交接。",
+      "expected_output": "保留当前约束与用户最新改动，A 按版本核验后复用，B 标失效，C 保留未完成事项，不重复实施。",
+      "tags": [
+        "context_recovery",
+        "chat_only"
+      ]
     }
   ]
 }

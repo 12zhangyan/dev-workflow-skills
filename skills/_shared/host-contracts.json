@@ -326,10 +326,10 @@
       "write_scope": "none"
     },
     {
-      "id": "review-workflow-brief-package-follow",
+      "id": "review-workflow-brief-read-only",
       "prompt_ref": "yan-code-review:11",
-      "route": "package",
-      "write_scope": "docs"
+      "route": "check",
+      "write_scope": "none"
     },
     {
       "id": "analysis-impact-zero-write",

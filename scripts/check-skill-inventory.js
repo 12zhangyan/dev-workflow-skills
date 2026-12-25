@@ -415,14 +415,10 @@ for (const rel of ['AGENTS.md', 'CLAUDE.md']) {
 }
 
 const rows = [];
-// Discovery carries intent and exclusions; mode names and artifact rules belong in
-// SKILL.md, where the portable/route-loading/boundary suites check them.
+// Keep externally used discovery aliases stable. Natural-language intent and exclusions are eval cases.
 const skillDescriptionRequirements = {
-  'yan-dev-doc': ['开发方案', '直接实现请求不触发'],
-  'yan-project-analysis': ['代码结构', '事故', '业务流', '直接实现或修复不触发', 'code-reading', 'bug-fix', 'biz-flow'],
-  'yan-code-review': ['未授权修改时只读', 'review-check', 'review-repair', 'review-loop', 'review-fix'],
-  'yan-conversation-handoff': ['当前对话', '移交', '不替代开发方案'],
-  'yan-requirement-analysis': ['需求', '澄清', '不产出技术方案', '直接实现请求不触发'],
+  'yan-project-analysis': ['code-reading', 'bug-fix', 'biz-flow'],
+  'yan-code-review': ['review-check', 'review-repair', 'review-loop', 'review-fix'],
 };
 
 for (const skill of skillNames) {
@@ -438,7 +434,7 @@ for (const skill of skillNames) {
   if (!frontmatter.description) fail(`${skillRel} missing description`);
   for (const needle of skillDescriptionRequirements[skill] || []) {
     if (!frontmatter.description.includes(needle)) {
-      fail(`${skillRel} description missing routing boundary: ${needle}`);
+      fail(`${skillRel} description missing legacy alias: ${needle}`);
     }
   }
 
