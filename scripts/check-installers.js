@@ -590,7 +590,9 @@ function smokeSharedBoundary(tempRoot) {
     const helper = path.join(fs.realpathSync.native(linked), '..', '_shared', 'scripts', 'workflow-fs.js');
     const resource = run(process.execPath, [helper, 'resolve-skill-file', name, 'modes\\check\\mode.md'],
       { cwd: root }, 'resolve through chained aliases').stdout.trim();
-    if (path.resolve(resource) !== path.resolve(shared, name, 'modes/check/mode.md')) fail('wrong mode resource');
+    // The runner's temp directory itself can be a symlink or a Windows short path.
+    const expected = fs.realpathSync.native(path.join(shared, name, 'modes/check/mode.md'));
+    if (path.resolve(resource) !== expected) fail(`wrong mode resource: expected ${expected}, got ${resource}`);
     run(process.execPath, [helper, 'resolve-skill-file', name, '../_shared/workflow-gates.md'],
       { cwd: root }, 'reject unsafe resource', 1);
     fs.symlinkSync(protectedDirectory, path.join(linkedHome, '.agents'), process.platform === 'win32' ? 'junction' : 'dir');
