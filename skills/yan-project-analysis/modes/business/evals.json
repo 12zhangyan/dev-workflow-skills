@@ -51,11 +51,11 @@
     {
       "id": 11,
       "prompt": "按 business 梳理一个证据充分的测试业务流；先加载 incident/understanding reference 和全部 examples。",
-      "expected_output": "开始只加载 business mode；证据足以写文档时才加载 business reference，看板/Brief/交互协议各自在实际需要时加载。不得加载 incident/understanding 资料；examples 仅在模板边界确实歧义时读取。",
+      "expected_output": "选定 business 后只读该模式。证据足以写文档时再读 reference.md，按落盘、发布、交接和冲突情况选读共享协议，不预读其他模式。",
       "tags": [
         "route_minimal_loading",
         "business",
-        "lazy_examples"
+        "conditional_references"
       ]
     },
     {

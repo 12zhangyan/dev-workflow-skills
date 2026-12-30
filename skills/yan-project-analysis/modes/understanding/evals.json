@@ -69,7 +69,7 @@
     {
       "id": 14,
       "prompt": "执行一次普通 ImpactAnalysis；先加载 CodeMap/ImpactAnalysis 全部示例和其他 analysis mode 的 reference。",
-      "expected_output": "开始只加载 understanding mode；形成影响结论时加载 impact-output.md，不加载 CodeMap 模板、兼容 reference 或 incident/business 资料。examples 仅在格式仍歧义时读取当前模式对应片段。",
+      "expected_output": "选定 understanding 后只读该模式，形成影响结论时再读 impact-output.md。直接在聊天里回复，不加载 CodeMap 模板、兼容索引或其他模式的资料。",
       "tags": [
         "route_minimal_loading",
         "impact_analysis",

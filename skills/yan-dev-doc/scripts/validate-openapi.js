@@ -5,64 +5,132 @@ const fs = require('fs');
 const path = require('path');
 
 const HTTP_METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
+const pathMetadata = name => ['summary', 'description', 'servers', 'parameters'].includes(name) || name.startsWith('x-');
+const localPointer = /^#(?:\/|%2f)/i;
 
 function fail(message) {
   throw new Error(message);
 }
 
-function walkRefs(value, refs = []) {
-  if (!value || typeof value !== 'object') return refs;
-  if (typeof value.$ref === 'string') refs.push(value.$ref);
-  for (const child of Object.values(value)) walkRefs(child, refs);
+function walkRefs(doc) {
+  const refs = [];
+  const seen = new Set();
+  function visit(value, kind = '') {
+    if (!value || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    if (typeof value.$ref === 'string') refs.push(value.$ref);
+    for (const [name, child] of Object.entries(value)) {
+      // An Example can itself be a Reference. Its payload is literal data,
+      // including any property the example API happens to call "$ref".
+      if ((kind === 'example' && name === 'value') || (kind === 'inline' && name === 'example')) continue;
+      if (kind === 'schema' && (name === 'example' || name === 'examples')) continue;
+      if (kind === 'schemas') visit(child, 'schema');
+      else if ((value === doc.components && name === 'schemas') ||
+          (kind === 'schema' && ['properties', 'patternProperties', '$defs', 'allOf', 'oneOf', 'anyOf', 'prefixItems'].includes(name))) {
+        visit(child, 'schemas');
+      } else if ((kind === 'inline' && name === 'schema') ||
+          (kind === 'schema' && ['items', 'additionalProperties', 'not', 'contains', 'if', 'then', 'else'].includes(name))) {
+        visit(child, 'schema');
+      } else if (kind === 'examples') visit(child, 'example');
+      else if (kind === 'inline-map' || (kind === 'content' && name.includes('/'))) visit(child, 'inline');
+      else if (name === 'examples' && (value === doc.components || kind === 'inline')) visit(child, 'examples');
+      else if (name === 'content') visit(child, 'content');
+      else if ((value === doc.components && ['parameters', 'headers', 'mediaTypes'].includes(name))
+          || (name === 'parameters' && Array.isArray(child)) || (name === 'headers' && typeof value.description === 'string')) {
+        visit(child, 'inline-map');
+      } else visit(child);
+    }
+  }
+  visit(doc);
   return refs;
 }
 
 function resolvePointer(doc, ref) {
   // This check resolves JSON Pointers; external refs and named anchors are outside its scope.
-  if (!ref.startsWith('#/')) return true;
+  if (!localPointer.test(ref)) return undefined;
   let pointer;
-  try { pointer = decodeURIComponent(ref.slice(1)); } catch (_) { return false; }
-  if (pointer === '') return true;
-  if (!pointer.startsWith('/')) return false;
+  try { pointer = decodeURIComponent(ref.slice(1)); } catch (_) { return undefined; }
   let current = doc;
   for (const rawPart of pointer.slice(1).split('/')) {
-    if (/~(?:[^01]|$)/.test(rawPart)) return false;
+    if (/~(?:[^01]|$)/.test(rawPart)) return undefined;
     const part = rawPart.replace(/~1/g, '/').replace(/~0/g, '~');
-    if (!current || typeof current !== 'object' || !Object.prototype.hasOwnProperty.call(current, part)) return false;
+    if (!current || typeof current !== 'object' || !Object.hasOwn(current, part)) return undefined;
+    if (Array.isArray(current) && !/^(?:0|[1-9]\d*)$/.test(part)) return undefined;
     current = current[part];
   }
-  return true;
+  return current;
+}
+
+function minorVersion(version) {
+  const match = typeof version === 'string' && /^3\.(0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.exec(version);
+  if (!match) fail('openapi must declare a 3.x.y version');
+  return Number(match[1]);
+}
+
+function pathFields(doc, apiPath, item) {
+  const seen = new Set();
+  const fields = new Map();
+  while (true) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) fail('invalid Path Item: ' + apiPath);
+    if (seen.has(item)) fail('circular Path Item $ref: ' + apiPath);
+    seen.add(item);
+    for (const [name, value] of Object.entries(item)) {
+      if (name === '$ref') continue;
+      if (fields.has(name)) fail('OPENAPI_VALIDATION_UNAVAILABLE: conflicting Path Item field ' + name + ' at ' + apiPath);
+      fields.set(name, value);
+    }
+    if (!Object.hasOwn(item, '$ref')) return fields;
+    const ref = item.$ref;
+    if (typeof ref !== 'string' || !localPointer.test(ref)) {
+      fail('OPENAPI_VALIDATION_UNAVAILABLE: expected local Path Item pointer at ' + apiPath);
+    }
+    item = resolvePointer(doc, ref);
+    if (item === undefined) fail('unresolved local $ref: ' + ref);
+  }
 }
 
 function validateParsed(doc) {
   if (!doc || typeof doc !== 'object') fail('document root must be an object');
-  if (typeof doc.openapi !== 'string' || !doc.openapi.startsWith('3.')) fail('openapi must declare a 3.x version');
+  const minor = minorVersion(doc.openapi);
   if (!doc.paths || typeof doc.paths !== 'object' || Array.isArray(doc.paths)) fail('paths must be a non-empty object');
 
   const ids = new Set();
-  let operationCount = 0;
+  function addOperation(apiPath, method, operation) {
+    const operationId = operation?.operationId;
+    if (typeof operationId !== 'string' || !operationId.trim()) fail(method.toUpperCase() + ' ' + apiPath + ' missing operationId');
+    if (ids.has(operationId)) fail('duplicate operationId: ' + operationId);
+    ids.add(operationId);
+  }
   for (const [apiPath, pathItem] of Object.entries(doc.paths)) {
-    if (!apiPath.startsWith('/') || !pathItem || typeof pathItem !== 'object') continue;
-    for (const [method, operation] of Object.entries(pathItem)) {
-      if (!HTTP_METHODS.has(method.toLowerCase())) continue;
-      operationCount += 1;
-      const operationId = operation && operation.operationId;
-      if (typeof operationId !== 'string' || !operationId.trim()) fail(`${method.toUpperCase()} ${apiPath} missing operationId`);
-      if (ids.has(operationId)) fail(`duplicate operationId: ${operationId}`);
-      ids.add(operationId);
+    if (!apiPath.startsWith('/')) continue;
+    for (const [method, operation] of pathFields(doc, apiPath, pathItem)) {
+      if (HTTP_METHODS.has(method) || (minor >= 2 && method === 'query')) {
+        addOperation(apiPath, method, operation);
+      } else if (minor >= 2 && method === 'additionalOperations') {
+        if (!operation || typeof operation !== 'object' || Array.isArray(operation)) fail('invalid additionalOperations');
+        for (const [name, value] of Object.entries(operation)) {
+          if (!/^[!#$%&'*+.^_\x60|~\w-]+$/.test(name)) fail('invalid HTTP method: ' + name);
+          if (name === name.toUpperCase() && (HTTP_METHODS.has(name.toLowerCase()) || name === 'QUERY')) {
+            fail('reserved additional method: ' + name);
+          }
+          addOperation(apiPath, name, value);
+        }
+      } else if (!pathMetadata(method)) {
+        fail('OPENAPI_VALIDATION_UNAVAILABLE: unexpected Path Item field ' + method + ' at ' + apiPath);
+      }
     }
   }
-  if (operationCount === 0) fail('paths contains no HTTP operations');
+  if (!ids.size) fail('paths contains no HTTP operations');
   for (const ref of walkRefs(doc)) {
-    if (!resolvePointer(doc, ref)) fail(`unresolved local $ref: ${ref}`);
+    if (localPointer.test(ref) && resolvePointer(doc, ref) === undefined) fail('unresolved local $ref: ' + ref);
   }
   return [...ids];
 }
 
-function optionalParser() {
+function optionalParser(paths = [process.cwd(), __dirname]) {
   for (const name of ['yaml', 'js-yaml']) {
     try {
-      const resolved = require.resolve(name, { paths: [process.cwd(), __dirname] });
+      const resolved = require.resolve(name, { paths });
       const pkg = require(resolved);
       return { name, parse: name === 'yaml' ? pkg.parse : pkg.load };
     } catch (_) {
@@ -121,17 +189,32 @@ function validateText(raw) {
   if (/\$ref["']?\s*:/.test(raw)) {
     fail('OPENAPI_VALIDATION_UNAVAILABLE: YAML $ref validation requires yaml/js-yaml; use a JSON-form document for dependency-free validation');
   }
-  if (!/^openapi:\s*["']?3\./m.test(raw)) fail('missing OpenAPI 3.x declaration');
   const lines = raw.split(/\r?\n/);
+  const top = lines.filter(line => line.trim() && !line.trimStart().startsWith('#') && !line.startsWith('%'));
+  if (top.slice(1).some(line => /^---(?:\s|$)/.test(line)) || top.slice(0, -1).some(line => /^\.\.\.(?:\s|$)/.test(line))) {
+    fail('OPENAPI_VALIDATION_UNAVAILABLE: expected a single YAML document');
+  }
+  const versionKey = /^(["']?)openapi\1\s*:/;
+  const pathsKey = /^(["']?)paths\1\s*:/;
+  const versions = top.filter(line => versionKey.test(line));
+  if (versions.length !== 1 || top.filter(line => pathsKey.test(line)).length > 1) {
+    fail('expected a single openapi and paths declaration');
+  }
+  const minor = minorVersion(versions[0].replace(versionKey, '').match(/^\s+(["']?)([\d.]+)\1(?:\s+#.*)?\s*$/)?.[2]);
   const indentOf = (line) => (line.match(/^\s*/) || [''])[0].length;
-  const pathsIndex = lines.findIndex((line) => /^paths:\s*$/.test(line));
+  const pathsIndex = lines.findIndex(line => pathsKey.test(line));
   if (pathsIndex < 0) fail('missing paths mapping');
+  if (!/^(?:\s+#.*)?\s*$/.test(lines[pathsIndex].replace(pathsKey, ''))) {
+    fail('OPENAPI_VALIDATION_UNAVAILABLE: paths needs block style or a YAML parser');
+  }
   const pathsIndent = indentOf(lines[pathsIndex]);
   let currentPath = null;
   let currentPathIndent = -1;
   let pathsChildIndent = null;
   let pathFieldIndent = null;
   const operationIds = [];
+  const paths = new Set();
+  const methods = new Set();
 
   for (let i = pathsIndex + 1; i < lines.length; i += 1) {
     const line = lines[i];
@@ -145,7 +228,13 @@ function validateText(raw) {
     if (indent === pathsChildIndent) {
       // A key this light parser cannot read must not make its operations vanish from the result.
       if (!pathMatch) fail(`OPENAPI_VALIDATION_UNAVAILABLE: unrecognized entry under paths (${line.trim().slice(0, 60)}); use a JSON-form document or install yaml/js-yaml`);
-      currentPath = pathMatch[1];
+      if (line.trimStart().startsWith('"') && pathMatch[1].includes('\\')) {
+        fail('OPENAPI_VALIDATION_UNAVAILABLE: escaped path requires JSON or yaml/js-yaml');
+      }
+      currentPath = line.trimStart().startsWith('/') ? pathMatch[1].trimEnd() : pathMatch[1];
+      if (paths.has(currentPath)) fail('duplicate path: ' + currentPath);
+      paths.add(currentPath);
+      methods.clear();
       currentPathIndent = indent;
       pathFieldIndent = null;
       continue;
@@ -155,11 +244,17 @@ function validateText(raw) {
     if (indent !== pathFieldIndent || isLightListItem(line)) continue;
     const field = line.match(/^\s*(["']?)([A-Za-z0-9_.-]+)\1\s*:\s*(.*)$/);
     if (!field) fail('OPENAPI_VALIDATION_UNAVAILABLE: unrecognized path item key; use JSON or yaml/js-yaml');
-    const method = field[2].toLowerCase();
-    if (!HTTP_METHODS.has(method)) {
+    const method = field[2];
+    if (method === 'additionalOperations') {
+      fail('OPENAPI_VALIDATION_UNAVAILABLE: additionalOperations requires JSON or yaml/js-yaml');
+    }
+    if (!HTTP_METHODS.has(method) && !(minor >= 2 && method === 'query')) {
+      if (!pathMetadata(method)) fail('OPENAPI_VALIDATION_UNAVAILABLE: unexpected Path Item field ' + method);
       checkLightValue(field[3]);
       continue;
     }
+    if (methods.has(method)) fail('duplicate method: ' + method + ' ' + currentPath);
+    methods.add(method);
     if (field[3] && !field[3].startsWith('#')) {
       fail(`OPENAPI_VALIDATION_UNAVAILABLE: inline value for ${method.toUpperCase()} ${currentPath}; use block style, a JSON-form document or install yaml/js-yaml`);
     }
@@ -197,6 +292,22 @@ function validateText(raw) {
   return operationIds;
 }
 
+// Only scan syntactically valid JSON. JSON.parse has already checked nesting
+// and escaping, but silently keeps the last value for duplicate object keys.
+function checkJsonKeys(raw) {
+  const objects = [];
+  for (const [token, colon] of raw.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?|[{}]/g)) {
+    if (token === '{') objects.push(new Set());
+    else if (token === '}') objects.pop();
+    else if (colon) {
+      const key = JSON.parse(token.slice(0, -colon.length));
+      const names = objects.at(-1);
+      if (names.has(key)) fail('OPENAPI_VALIDATION_UNAVAILABLE: duplicate JSON key ' + JSON.stringify(key));
+      names.add(key);
+    }
+  }
+}
+
 function validateRaw(raw, parser) {
   // JSON is also a YAML-compatible representation; it needs no optional parser.
   if (raw.trimStart().startsWith('{')) {
@@ -204,7 +315,10 @@ function validateRaw(raw, parser) {
     try { json = JSON.parse(raw); } catch (error) {
       if (!parser) fail('OPENAPI_VALIDATION_UNAVAILABLE: invalid JSON or flow-style YAML; a YAML parser is required');
     }
-    if (json !== undefined) return { mode: 'full:json', operationIds: validateParsed(json) };
+    if (json !== undefined) {
+      checkJsonKeys(raw);
+      return { mode: 'full:json', operationIds: validateParsed(json) };
+    }
   }
   const operationIds = parser ? validateParsed(parser.parse(raw)) : validateText(raw);
   return { mode: parser ? `full:${parser.name}` : 'light:no-yaml-parser', operationIds };
@@ -227,6 +341,75 @@ function selfTest() {
   }
   if (!duplicateRejected) fail('self-test did not reject duplicate operationId');
   const assert = require('node:assert/strict');
+  for (const header of ['"openapi" : "3.0.3"\n\'paths\' : # APIs', "'openapi': 3.1.0\n\"paths\":"]) {
+    const quoted = valid.replace(/^openapi:.*\npaths:/, header);
+    assert.deepEqual(validateText(quoted), ['ping']);
+    assert.throws(() => validateText(quoted + 'paths:\n'), /single openapi/);
+  }
+  assert.throws(() => validateText(valid.replace('paths:', 'paths: {}')), /UNAVAILABLE/);
+  const list = { get: { operationId: 'list' } };
+  const pointer = { $ref: '#/components/pathItems/List' };
+  const referenced = { openapi: '3.1.1', paths: { '/list': pointer },
+    components: { pathItems: { List: { $ref: '#/components/pathItems/Shared' }, Shared: list, Unused: { post: {} } } } };
+  const parsed = doc => validateRaw(JSON.stringify(doc), null).operationIds;
+  assert.deepEqual(parsed(referenced), ['list']);
+  for (const key of ['get', 'g\\u0065t']) {
+    const duplicate = '{"openapi":"3.1.1","paths":{"/x":{"get":{},"' + key + '" :{"operationId":"x"}}}}';
+    assert.throws(() => validateRaw(duplicate, null), /duplicate JSON key/);
+  }
+  assert.deepEqual(parsed({ ...referenced, info: { title: 'A "key": {', 'x-items': [{ a: '}' }, { a: '{' }] } }), ['list']);
+  const literal = { $ref: '#/payload/0' };
+  const media = { examples: { demo: { $ref: '#/components/examples/Demo' }, inline: { value: literal } } };
+  const examples = { openapi: '3.1.1', paths: { '/demo': { get: { operationId: 'demo',
+    responses: { 200: { description: 'ok', content: { 'application/json': media } } } } } },
+    components: { examples: { Demo: { value: literal } } } };
+  assert.deepEqual(parsed(examples), ['demo']);
+  delete examples.components.examples.Demo;
+  assert.throws(() => parsed(examples), /unresolved/);
+  media.example = literal;
+  delete media.examples;
+  assert.deepEqual(parsed(examples), ['demo']);
+  examples.components.schemas = { example: { properties: { examples: { properties: { value: literal } } } } };
+  assert.throws(() => parsed(examples), /unresolved/);
+  examples.components.schemas = { parameters: { properties: { example: literal } } };
+  assert.throws(() => parsed(examples), /unresolved/);
+  examples.components.schemas = { Model: { example: literal, properties: { data: { examples: [literal] } } } };
+  media.schema = { items: { example: literal } };
+  assert.deepEqual(parsed(examples), ['demo']);
+  media.schema.items.$ref = '#/components/schemas/Missing';
+  assert.throws(() => parsed(examples), /unresolved/);
+  referenced.paths['/ping'] = { post: { operationId: 'ping' } };
+  for (const [item, error] of [[{ get: {} }, /missing operationId/], [{ post: { operationId: 'ping' } }, /duplicate operationId/],
+    [pointer, /circular/], [{ $ref: 'other.yaml#/Endpoint' }, /UNAVAILABLE/], [{ $ref: '#/missing' }, /unresolved/],
+    [{ $ref: '#%2Fmissing' }, /unresolved/], [[], /invalid Path Item/],
+    [{ type: 'object' }, /unexpected Path Item/], [{ $ref: '#/paths/~1ping/post' }, /unexpected Path Item/]]) {
+    referenced.components.pathItems.Shared = item;
+    assert.throws(() => parsed(referenced), error);
+  }
+  referenced.components.pathItems.Shared = list;
+  assert.throws(() => parsed({ ...referenced, paths: { '/list': { ...pointer, ...list } } }), /conflicting/);
+  assert.deepEqual(parsed({ ...referenced, paths: { '/list': { ...pointer, post: { operationId: 'save' } } } }), ['save', 'list']);
+  const extra = { openapi: '3.2.0', paths: { '/list': { query: { operationId: 'search' },
+    additionalOperations: { PROPFIND: { operationId: 'props' } } } } };
+  assert.deepEqual(parsed(extra), ['search', 'props']);
+  for (const method of ['', 'M SEARCH', 'POST']) {
+    assert.throws(() => parsed({ ...extra, paths: { '/list': { additionalOperations: { [method]: list.get } } } }), /method/);
+  }
+  assert.deepEqual(parsed({ ...extra, paths: { '/list': { additionalOperations: { 'M-SEARCH': list.get } } } }), ['list']);
+  extra.paths['/list'].additionalOperations.PROPFIND.operationId = 'search';
+  assert.throws(() => parsed(extra), /duplicate operationId/);
+  assert.throws(() => parsed({ ...referenced, openapi: '3.invalid' }), /version/);
+  assert.throws(() => validateText(valid.replace('3.0.3', '3.invalid')), /version/);
+  assert.throws(() => validateText(valid + '    "get":\n      operationId: other\n'), /duplicate method/);
+  assert.throws(() => validateText(valid + '  "/ping":\n    post:\n      operationId: other\n'), /duplicate path/);
+  assert.throws(() => validateText(valid + '  /ping  :\n    post:\n      operationId: other\n'), /duplicate path/);
+  assert.throws(() => validateText(valid + '  "/p\\u0069ng":\n    post:\n      operationId: other\n'), /UNAVAILABLE/);
+  assert.throws(() => validateText(valid + '    AdditionalOperations: {}\n'), /UNAVAILABLE/);
+  assert.deepEqual(validateText('%YAML 1.2\n---\n' + valid), ['ping']);
+  assert.throws(() => validateText(valid + '---\npaths: {}\n'), /single YAML document/);
+  assert.throws(() => validateText(valid + 'paths: {}\n'), /single openapi/);
+  assert.throws(() => validateText(valid + '    additionalOperations:\n      PROPFIND: {}\n'), /UNAVAILABLE/);
+  assert.deepEqual(validateText('---\n' + valid.replace('3.0.3', '3.2.0').replace('get:', 'query:')), ['ping']);
   for (const method of ['"post"', "'post'", 'post ']) {
     const second = valid + '  /pong:\n    ' + method + ': # second operation\n      ';
     assert.throws(() => validateRaw(second + 'summary: hello\n', null), /POST \/pong missing operationId/);
@@ -340,7 +523,10 @@ function selfTest() {
   console.log('ok validate-openapi self-test passed');
 }
 
-try {
+// Evaluation must never load parsers from the workspace produced by the agent.
+module.exports = { validateArtifact: raw => validateRaw(raw.replace(/^\uFEFF/, ''), optionalParser([__dirname])) };
+
+if (require.main === module) try {
   if (process.argv[2] === '--self-test') {
     selfTest();
   } else {

@@ -342,6 +342,33 @@ if (!fs.existsSync(helper)) {
     if (vcsResult.status !== 0 || vcs.type !== 'git' || !vcs.root) {
       fail('workflow-fs.js detect-vcs did not identify the repository');
     }
+    const git = path.join(tempRoot, 'git');
+    const svn = path.join(tempRoot, 'svn');
+    for (const dir of [git, svn]) fs.mkdirSync(path.join(dir, 'module/src'), { recursive: true });
+    fs.writeFileSync(path.join(git, '.git'), 'gitdir: ../worktree');
+    fs.mkdirSync(path.join(svn, '.svn'));
+    for (const [outer, owner, type] of [[git, svn, 'svn'], [svn, git, 'git']]) {
+      const link = path.join(outer, 'linked');
+      fs.symlinkSync(path.join(owner, 'module'), link, process.platform === 'win32' ? 'junction' : 'dir');
+      for (const suffix of ['src', 'src/new/subdir']) {
+        const result = spawnSync(process.execPath, [helper, 'detect-vcs', path.join(link, suffix)],
+          { encoding: 'utf8', windowsHide: true });
+        const actual = JSON.parse(result.stdout || '{}');
+        if (result.status || actual.type !== type || actual.root !== fs.realpathSync.native(owner).replace(/\\/g, '/')) {
+          fail('linked directory must use its physical VCS owner: ' + (result.stderr || result.stdout));
+        }
+      }
+      fs.renameSync(path.join(owner, 'module'), path.join(owner, 'moved'));
+      if (spawnSync(process.execPath, [helper, 'detect-vcs', path.join(link, 'src')], { windowsHide: true }).status === 0) {
+        fail('dangling directory link must not fall back to the outer VCS');
+      }
+      const nested = path.join(outer, 'nested');
+      fs.mkdirSync(nested);
+      fs.renameSync(link, path.join(nested, '.' + type));
+      if (spawnSync(process.execPath, [helper, 'detect-vcs', nested], { windowsHide: true }).status === 0) {
+        fail('dangling VCS marker must not fall back to the outer VCS');
+      }
+    }
     const resolveResult = spawnSync(
       process.execPath,
       [helper, 'resolve-skill-file', 'yan-dev-doc', 'scripts/validate-openapi.js'],

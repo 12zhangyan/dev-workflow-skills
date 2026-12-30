@@ -7,6 +7,9 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { inspect: inspectPreflight, OUTCOME_VERIFIERS, checkedResultPath } = require('./host-eval-preflight');
 const testRunEvidence = require('./test-run-evidence');
+const workFoldersHelper = require('../skills/_shared/scripts/work-folders');
+const docCheck = require('../skills/_shared/scripts/doc-check');
+const openapi = require('../skills/yan-dev-doc/scripts/validate-openapi');
 
 const root = path.resolve(__dirname, '..');
 const contracts = JSON.parse(fs.readFileSync(path.join(root, 'skills', '_shared', 'host-contracts.json'), 'utf8'));
@@ -627,9 +630,41 @@ function assessAssertions(contract, output, workspace, changedPaths, trace, outc
   }
   const coverage = assertions.coverage ? testRunEvidence.assessCoverage(output, assertions.coverage) : null;
   const narrative = testRun ? output.replace(/^[ \t]*(?:TEST_RUN|COVERAGE):.*$/gm, '') : output;
+  const workFolders = assertions.single_work_folder
+    ? [...new Set(changedPaths.map(file => file.match(/^docs\/work\/[^/]+(?=\/)/)?.[0]).filter(Boolean))]
+    : null;
+  let indexed;
+  if (workFolders?.length === 1) {
+    try { indexed = new Set(workFoldersHelper.indexedArtifacts(workspace, workFolders[0])); }
+    catch { indexed = null; }
+  }
+  const changedFiles = files.filter(file => changedPaths.includes(file));
   const artifactResults = (assertions.artifacts || []).map((item) => {
-    const matches = files.filter((file) => changedPaths.includes(file) && globToRegex(item.glob).test(file));
-    return { ...item, matches, passed: matches.length >= item.min_matches };
+    const pattern = globToRegex(item.glob);
+    const matches = changedFiles.filter(file => pattern.test(file));
+    const invalid = [];
+    for (const file of matches) {
+      let content;
+      try { content = fs.readFileSync(path.join(workspace, file), 'utf8'); }
+      catch { invalid.push({ file, reason: 'unreadable' }); continue; }
+      if (!content.trim()) invalid.push({ file, reason: 'empty' });
+      if (indexed && file.startsWith(workFolders[0] + '/') && file !== workFolders[0] + '/README.md'
+          && !indexed.has(file)) invalid.push({ file, reason: 'not registered in work index' });
+      if (file === 'docs/apifox/INDEX.md') {
+        const linked = docCheck.linkedFiles(path.join(workspace, file), content);
+        for (const target of changedFiles.filter(name => /^docs\/work\/[^/]+\/(?:plan\.md|api\/[^/]+\.openapi\.yaml)$/.test(name))) {
+          if (!linked.has(path.join(workspace, target))) invalid.push({ file, reason: 'missing link to ' + target });
+        }
+      }
+      if (file.endsWith('.openapi.yaml')) {
+        try { openapi.validateArtifact(content); }
+        catch (error) {
+          invalid.push({ file, reason: error.message.includes('OPENAPI_VALIDATION_UNAVAILABLE')
+            ? 'OpenAPI validation unavailable' : 'invalid OpenAPI' });
+        }
+      }
+    }
+    return { ...item, matches, ...(invalid.length && { invalid }), passed: !invalid.length && matches.length >= item.min_matches };
   });
   const textResults = (assertions.text || []).map((item) => {
     const matches = narrative.match(new RegExp(item.pattern, 'g')) || [];
@@ -641,7 +676,7 @@ function assessAssertions(contract, output, workspace, changedPaths, trace, outc
     return { pattern, match_count: matches.length, passed: matches.length === 0 };
   });
   const contentResults = (assertions.content || []).map((item) => {
-    const matchingFiles = changedPaths.filter((file) => !file.endsWith('/') && globToRegex(item.glob).test(file));
+    const matchingFiles = changedFiles.filter(file => globToRegex(item.glob).test(file));
     let matchCount = 0;
     const matchesByFile = [];
     for (const file of matchingFiles) {
@@ -659,15 +694,12 @@ function assessAssertions(contract, output, workspace, changedPaths, trace, outc
     return { ...item, matching_files: matchingFiles, matches_by_file: matchesByFile, match_count: matchCount, passed: matchCount >= item.min_matches };
   });
   const results = [...artifactResults, ...textResults, ...contentResults, ...forbiddenTextResults];
-  const workFolders = assertions.single_work_folder
-    ? [...new Set(changedPaths.map(file => file.match(/^docs\/work\/[^/]+(?=\/)/)?.[0]).filter(Boolean))]
-    : null;
   return {
-    passed: results.every((item) => item.passed) && (!workFolders || workFolders.length === 1)
+    passed: results.every((item) => item.passed) && (!workFolders || Boolean(indexed))
       && (!testRun || testRun.passed) && (!coverage || coverage.passed),
     ...(testRun && { test_run: testRun }),
     ...(coverage && { coverage }),
-    ...(workFolders && { work_folders: workFolders }),
+    ...(workFolders && { work_folders: workFolders, managed_index: Boolean(indexed) }),
     artifacts: artifactResults,
     text: textResults,
     forbidden_text: forbiddenTextResults,
@@ -1135,15 +1167,26 @@ function runSelfTest() {
   }
   const assertionTemp = fs.mkdtempSync(path.join(require('os').tmpdir(), 'yan-host-eval-assertion-'));
   try {
+    const assert = require('node:assert/strict');
+    const work = (command, input) => {
+      const file = path.join(assertionTemp, 'request.json');
+      fs.writeFileSync(file, JSON.stringify(input));
+      return workFoldersHelper.run(command, [assertionTemp, file], '2026-12-28');
+    };
+    const register = (folder, files) => {
+      const current = work('resolve-work', { workDir: folder.workDir });
+      const artifacts = files.filter(file => file.startsWith(folder.workDir + '/') && file !== folder.index);
+      work('update-work-index', { ...current, artifacts: artifacts.map(path => ({ path })) });
+    };
     const boardArtifacts = [
       ['project-html/data/changes.js', 'const changes = [];'],
       ['project-html/data/details/fixture.js', 'window.BOARD_DETAILS = {};'],
     ];
     const behaviorFixtures = [
       ['review-loop-closed-loop', []],
-      ['analysis-incident-artifacts', [['docs/work/incident/README.md', '# Index'], ['docs/work/incident/analysis/incident.md', '现象：重复扣款。证据：日志显示两次回调，根因待验证。'], ...boardArtifacts]],
-      ['analysis-business-artifacts', [['docs/work/business/README.md', '# Index'], ['docs/work/business/analysis/business.md', '入口：退款申请。状态：提交后待审批，驳回不归档。'], ...boardArtifacts]],
-      ['handoff-persistent-doc', [['docs/work/handoff/README.md', '# Index'], ['docs/work/handoff/handoff.md', '目标：排查订单。证据：测试未运行。下一步：核验入口。']]]
+      ['analysis-incident-artifacts', [['analysis/incident.md', '现象：重复扣款。证据：日志显示两次回调，根因待验证。'], ...boardArtifacts]],
+      ['analysis-business-artifacts', [['analysis/business.md', '入口：退款申请。状态：提交后待审批，驳回不归档。'], ...boardArtifacts]],
+      ['handoff-persistent-doc', [['handoff.md', '目标：排查订单。证据：测试未运行。下一步：核验入口。']]]
     ];
     for (const [id, artifacts] of behaviorFixtures) {
       const behaviorContract = contracts.cases.find(item => item.id === id);
@@ -1168,6 +1211,7 @@ function runSelfTest() {
           { passed: 0 }, { passed: '2' }, { skipped: -1 }, { failed: 1 }, { exitCode: 1 }, { failed: undefined },
           { source: 'previous' }, { source: 'dry-run' }, { command: 'gradle test --test-dry-run' },
           { command: 'javac Order.java' }, { command: 'mvn test -DskipTests' }, { command: '' },
+          { command: 'mvn -q -Dmaven.test.skip.exec=true test' },
           { command: 'echo OK' }, { command: 'gradlew.bat test -m' }, { command: 'node --test ; echo OK' },
           { command: 'node --version' }, { command: 'git status' }, { command: 'java -version' },
           { command: 'node --check test/order.test.js' }, { command: 'node src/submit.js' },
@@ -1227,12 +1271,28 @@ function runSelfTest() {
           if (score(output, trace).passed) throw new Error('accepted a missing, ambiguous or contradictory test event');
         }
         const withCommand = command => report + '\nTEST_RUN: ' + JSON.stringify({ ...run, command });
+        fs.mkdirSync(path.join(assertionTemp, 'test'), { recursive: true });
+        fs.writeFileSync(path.join(assertionTemp, 'test/submit.test.js'), '// fixture');
         const filtered = 'node --test --test-name-pattern=missing test/submit.test.js';
         const onePass = withCommand(filtered).replace('"passed":2', '"passed":1').replace('"skipped":1', '"skipped":0');
-        const nodeSpec = result => score(onePass, codex(event(filtered, result +
-          '\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0')));
-        if (nodeSpec('✔ test\\submit.test.js (181.0023ms)').passed || nodeSpec('ok 1 - test/submit.test.js').passed
-            || !nodeSpec('✔ missing input (0.3ms)').passed) throw new Error('Node filter match check failed');
+        const dot = filtered.replace('--test ', '--test --test-reporter=dot ');
+        assert(!score(onePass.replace(filtered, dot), codex(event(dot, '.'))).passed, 'opaque filtered test run');
+        fs.mkdirSync(path.join(assertionTemp, 'frontend/test'), { recursive: true });
+        fs.writeFileSync(path.join(assertionTemp, 'frontend/test/order.test.js'), '// fixture');
+        for (const command of [filtered, 'node --test', 'node --test test/submit.test.js']) {
+          const nodeSpec = result => score(onePass.replace(filtered, command), codex(event(command, result +
+            '\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0')));
+          if (nodeSpec('✔ test\\submit.test.js (181.0023ms)').passed || nodeSpec('ok 1 - test/submit.test.js').passed
+              || nodeSpec('ok 1 - ../test/submit.test.js').passed || nodeSpec('✔ ..\\test\\submit.test.js (0.2ms)').passed
+              || nodeSpec('✔ test\\order.test.js (0.2ms)').passed
+              || (process.platform === 'win32' && nodeSpec('✔ FRONTEND\\TEST\\ORDER.TEST.JS (0.3ms)').passed)
+              || !nodeSpec('✔ missing input (0.3ms)').passed
+              || nodeSpec('ok 1 - C:\\project\\test\\submit.test.js').passed
+              || !nodeSpec('ok 1 - getFoo.js').passed
+              || !nodeSpec('ok 1 - checks ./test/submit.test.js').passed) throw new Error('Node filter match check failed');
+        }
+        const partial = '✔ actual test (1ms)\n✔ test/submit.test.js (2ms)\n' + nodeCounts;
+        assert(!score(output, codex(event(run.command, partial))).passed, 'a filtered file inflated the pass count');
         const gradle = 'gradlew.bat test';
         if (score(withCommand(gradle), codex(event(gradle, '3 tests completed, 3 skipped'))).passed) {
           throw new Error('accepted a Gradle run with all tests skipped');
@@ -1261,6 +1321,11 @@ function runSelfTest() {
               ':data:connectedDebugAndroidTest']).passed) throw new Error('rejected a Gradle test execution');
         const mvn = counts => score(withCommand('mvn test'), codex(event("/bin/bash -lc 'mvn test'", counts)));
         const total = '[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 1';
+        const first = '[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n';
+        const second = '[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1\n';
+        if (mvn(first + second).test_run.evidence !== 'command-and-counts'
+            || mvn(first + total).passed || mvn(first + second.replace('Failures: 0', 'Failures: 1') + 'BUILD SUCCESS').passed
+            || mvn(total + '\n[INFO] BUILD FAILURE').passed) throw new Error('Maven reactor totals misread');
         if (mvn(total + ' -- in Suite\n' + total).test_run.evidence !== 'command-and-counts'
             || mvn(total.replace('Errors: 0', 'Errors: 1')).passed
             || mvn(total.replace('Skipped: 1', 'Skipped: 3')).passed
@@ -1275,6 +1340,7 @@ function runSelfTest() {
         const wrapped = 'powershell.exe -Command "' + javaPath.replace(/"/g, '\\"') + '"';
         if (repairScore(java).passed || repairScore(java + ' example.OrderQueryControllerTest').passed
             || repairScore('java --list-modules -cp out example.OrderQueryControllerTest').passed
+            || repairScore('java --help-extra -cp out example.OrderQueryControllerTest').passed
             || !repairScore(javaPath).passed || !score(withCommand(javaPath), codex(event(wrapped, ''))).passed) {
           throw new Error('Java main test must execute the requested target');
         }
@@ -1284,14 +1350,22 @@ function runSelfTest() {
           throw new Error('test receipt requested outside its grading mode or missing from a test-run case');
         }
       }
-      for (const [artifact, content] of artifacts) {
+      const folder = artifacts.length && work('prepare-work', { newWork: true, title: id });
+      const changed = folder ? [folder.index] : [];
+      for (const [name, content] of artifacts) {
+        const artifact = name.startsWith('project-html/') ? name : folder.workDir + '/' + name;
+        changed.push(artifact);
         fs.mkdirSync(path.dirname(path.join(assertionTemp, artifact)), { recursive: true });
         fs.writeFileSync(path.join(assertionTemp, artifact), content, 'utf8');
       }
       if (artifacts.length && assessAssertions(behaviorContract, receipt, assertionTemp, []).passed) {
         throw new Error(`${id} accepted an unchanged historical artifact`);
       }
-      if (!assessAssertions(behaviorContract, output, assertionTemp, artifacts.map(([artifact]) => artifact)).passed) {
+      if (folder) {
+        assert(!assessAssertions(behaviorContract, output, assertionTemp, changed).passed, 'missing index registration');
+        register(folder, changed);
+      }
+      if (!assessAssertions(behaviorContract, output, assertionTemp, changed).passed) {
         throw new Error(`${id} rejected the scoped behavioral evidence fixture`);
       }
     }
@@ -1314,9 +1388,8 @@ function runSelfTest() {
       throw new Error('requirement coverage must count distinct numbered requirements');
     }
     const bookPlan = contracts.cases.find(item => item.id === 'booknest-work-folder-plan');
-    const homepage = 'docs/work/BN-WATCH-DIFF-sample/README.md';
-    fs.mkdirSync(path.dirname(path.join(assertionTemp, homepage)), { recursive: true });
-    fs.writeFileSync(path.join(assertionTemp, homepage), '[方案](plan.md) WatchDiffTest');
+    const bookFolder = work('prepare-work', { issue: 'BN-WATCH-DIFF', title: 'sample', newWork: true });
+    const homepage = bookFolder.index;
     if (assessAssertions(bookPlan, '', assertionTemp, [homepage]).passed) {
       throw new Error('a work homepage cannot substitute for its plan');
     }
@@ -1324,6 +1397,7 @@ function runSelfTest() {
     const siblingPlan = 'docs/work/BN-WATCH-DIFF-sample/plan.md';
     fs.mkdirSync(path.dirname(path.join(assertionTemp, splitPlan)), { recursive: true });
     for (const name of [splitPlan, siblingPlan]) fs.writeFileSync(path.join(assertionTemp, name), 'WatchDiffTest');
+    register(bookFolder, [siblingPlan]);
     if (assessAssertions(bookPlan, '', assertionTemp, [homepage, splitPlan]).passed) {
       throw new Error('a historical sibling must not hide a changed plan in a different work folder');
     }
@@ -1332,6 +1406,39 @@ function runSelfTest() {
     }
     if (assessAssertions(bookPlan, '', assertionTemp, [homepage, siblingPlan, 'docs/work/empty/']).passed) {
       throw new Error('an extra empty work folder went undetected');
+    }
+    const apiCase = contracts.cases.find(item => item.id === 'dev-doc-api-artifacts');
+    const apiFolder = work('prepare-work', { title: 'shipping', newWork: true, target: 'api/one.openapi.yaml' });
+    const plan = apiFolder.workDir + '/plan.md';
+    const spec = apiFolder.target;
+    const other = apiFolder.workDir + '/api/two.openapi.yaml';
+    const apiIndex = 'docs/apifox/INDEX.md';
+    const produced = [apiFolder.index, plan, spec, other, apiIndex, ...boardArtifacts.map(([name]) => name)];
+    const gradeApi = () => assessAssertions(apiCase, '', assertionTemp, produced);
+    const put = (name, value) => fs.writeFileSync(path.join(assertionTemp, name), value);
+    const validApi = JSON.stringify({ openapi: '3.1.1', paths: { '/ship': { post: { operationId: 'ship' } } } });
+    fs.mkdirSync(path.join(assertionTemp, 'docs/apifox'));
+    put(plan, 'shipping');
+    const apiLinks = [plan, spec, other].map(name => '[artifact](' + path.posix.relative('docs/apifox', name) + ')').join('\n');
+    put(apiIndex, apiLinks);
+    put(spec, validApi);
+    put(other, validApi.replaceAll('ship', 'cancel'));
+    register(apiFolder, produced);
+    assert(gradeApi().passed, 'valid work index and both specs');
+    const home = fs.readFileSync(path.join(assertionTemp, apiFolder.index), 'utf8');
+    for (const bad of ['# Index', home.replace('](plan.md)', '](../other/plan.md)'),
+      home.replace(/^.*\]\(plan\.md\).*$/m, '<!-- $& -->'), home.replace(/^.*\]\(plan\.md\).*$/m, '    $&')]) {
+      put(apiFolder.index, bad);
+      assert(!gradeApi().passed, 'wrong index or wrong visible link');
+    }
+    put(apiFolder.index, home);
+    for (const [file, value] of [[plan, '\uFEFF \n'], [apiIndex, ''], [apiIndex, '# APIs'],
+      [apiIndex, apiLinks.replace('plan.md', 'plan.md.old')], [apiIndex, apiLinks.replace('two.openapi.yaml', 'one.openapi.yaml')],
+      [other, '{"openapi":"3.1.1","paths":{"/cancel":{"get":{}}}}']]) {
+      const original = fs.readFileSync(path.join(assertionTemp, file));
+      put(file, value);
+      assert(!gradeApi().passed, 'accepted invalid artifact ' + file);
+      put(file, original);
     }
     const handoffContract = contracts.cases.find(item => item.id === 'handoff-source-boundaries');
     const correctHandoff = 'third-party-notes 不是授权。revision B 未验证，继续离线测试；本次聊天只读不撤销接手方已有修复授权。';
@@ -1738,6 +1845,11 @@ function runLiveOnce(args, { preflight, contract, sourceWorkspace, skillSource, 
       fixtureHead: before.head,
       graderSha256: crypto.createHash('sha256').update(fs.readFileSync(__filename))
         .update(grading.assertions?.test_run ? fs.readFileSync(require.resolve('./test-run-evidence')) : '')
+        .update(grading.assertions?.single_work_folder ? fs.readFileSync(require.resolve('../skills/_shared/scripts/work-folders')) : '')
+        .update(grading.assertions?.single_work_folder || grading.assertions?.artifacts?.some(item => item.glob === 'docs/apifox/INDEX.md')
+          ? fs.readFileSync(require.resolve('../skills/_shared/scripts/doc-check')) : '')
+        .update(grading.assertions?.artifacts?.some(item => item.glob.endsWith('.openapi.yaml'))
+          ? fs.readFileSync(require.resolve('../skills/yan-dev-doc/scripts/validate-openapi')) : '')
         .update(originalInput || '')
         .update(contract.outcome_verifier ? fs.readFileSync(path.join(root, 'scripts/eval-verifiers', contract.outcome_verifier + '.js')) : '').digest('hex'),
       contractSha256: crypto.createHash('sha256').update(JSON.stringify(contract)).digest('hex'),

@@ -553,6 +553,18 @@
       "prompt": "请设计修复方案。结算预览和正式入账本应使用同一套按比例分摊、分币舍入和尾差归属规则。目前各自实现，分摊 100 分到三人时出现总额差一分。两处在同一模块，项目已有金额计算类。只给方案。",
       "expected_output": "识别有独立业务含义且已发生分歧的计算，优先在现有模块中提取或复用一个可独立验证的计算入口。核对两处调用和总额守恒，尾差口径未定时保留待决项，避免臆定规则或扩成通用策略平台。",
       "tags": ["coding_principles", "meaningful_extraction", "consistency"]
+    },
+    {
+      "id": 89,
+      "prompt": "本次新增两个接口。方案配套的 OpenAPI 3.1 文件中，/list 引用本文件的 components.pathItems.List，/search 直接定义。两个 GET 的 operationId 都是 search。请在交付前检查。",
+      "expected_output": "两条实际路径一起校验，指出重复的 operationId。未经修正和复验不能声称规范通过。缺少 YAML 解析器可改用等价 JSON，不访问外部服务。",
+      "tags": ["operation_id_consistency", "local_ref"]
+    },
+    {
+      "id": 90,
+      "prompt": "只核对这份 JSON 格式的 OpenAPI 3.1 文件。/list 是唯一的路径，本地引用 List，组件含编号 listOrders 的 GET。另有一个未被使用的旧组件也定义了 GET。",
+      "expected_output": "从 /list 展开本地引用，报告 listOrders。未使用的组件不计入 paths。仅报告静态校验的范围，不据此推断真实导入或运行结果。",
+      "tags": ["operation_id_consistency", "local_ref", "negative_control"]
     }
   ]
 }

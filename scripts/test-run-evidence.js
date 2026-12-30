@@ -39,9 +39,16 @@ function assessCoverage(output, expected) {
 function summary(output) {
   const maven = [...output.matchAll(/Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+),\s*Skipped:\s*(\d+)(.*)/g)];
   const totals = maven.filter(row => !row[5].trim());
-  if (maven.length === 1 || totals.length === 1) {
-    const [total, failures, errors, skipped] = (totals[0] || maven[0]).slice(1, 5).map(Number);
-    return { passed: total - failures - errors - skipped, failed: failures + errors, skipped };
+  if (maven.length === 1 || totals.length) {
+    // Each reactor module prints a total after the individual class results.
+    const counts = { passed: 0, failed: 0, skipped: 0 };
+    for (const row of totals.length ? totals : maven) {
+      const [total, failures, errors, skipped] = row.slice(1, 5).map(Number);
+      counts.passed += total - failures - errors - skipped;
+      counts.failed += failures + errors;
+      counts.skipped += skipped;
+    }
+    return counts;
   }
   const gradle = [...output.matchAll(/^(\d+) tests? completed(?:, (\d+) failed)?(?:, (\d+) skipped)?\s*$/gm)];
   if (gradle.length === 1) {
@@ -113,12 +120,12 @@ function testCommand(command, requiredMain, log, suite) {
   const tokens = args.map(arg => arg.replace(/^(['"])(.*)\1$/, '$2'));
   const exe = tokens.shift().split(/[\\/]/).pop().replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
   if (suite) return exe === 'node' && runsNodeSuite(tokens, suite);
-  if (tokens.some(t => /^(?:--(?:test-)?dry-run|--collect-only|--list-tests|--version|--help|-D(?:skipTests|maven\.test\.skip)(?:=true)?)$/i.test(t))) return false;
+  if (tokens.some(t => /^(?:--(?:test-)?dry-run|--collect-only|--list-tests|--version|--help|-D(?:skipTests|maven\.test\.skip(?:\.exec)?)(?:=true)?)$/i.test(t))) return false;
   if (exe === 'java') {
     while (tokens[0]?.startsWith('-')) {
       const option = tokens.shift();
       if (/^(?:-cp|-classpath|--class-path)$/.test(option)) tokens.shift();
-      if (/^-(?:version|help|h|X|\?|jar|-list-modules|-validate-modules)$/.test(option)) return false;
+      if (/^-(?:version|help|h|X|\?|jar|-list-modules|-validate-modules|-help-extra)$/.test(option)) return false;
     }
     return requiredMain ? tokens[0] === requiredMain : Boolean(tokens[0]);
   }
@@ -127,7 +134,10 @@ function testCommand(command, requiredMain, log, suite) {
     if (tokens.some(t => /^(?:-m|-x|--exclude-task(?:=.*)?|tasks|help)$/.test(t))) return false;
     return gradleTestRun(tokens, log);
   }
-  if (/^mvnw?$/.test(exe)) return tokens.some(t => /^(?:test|verify|package|install|surefire:test)$/.test(t));
+  if (/^mvnw?$/.test(exe)) {
+    if (/^(?:\[\w+\]\s*)?(?:BUILD FAILURE|There are test failures)\b/m.test(log)) return false;
+    return tokens.some(t => /^(?:test|verify|package|install|surefire:test)$/.test(t));
+  }
   if (exe === 'node') {
     if (tokens.some(t => /^(?:-c|--check|-e|--eval|-p|--print)$/.test(t))) return false;
     return tokens.includes('--test') || /(?:^|[.\\/-])(?:tests?|spec)(?:[.\\/-]|$)/i.test(tokens.find(t => !t.startsWith('-')) || '');
@@ -142,6 +152,22 @@ function nodePassNames(log) {
   return [...log.matchAll(/^(?:✔ |ok \d+ - )(.+?)\s*$/gm)]
     .map(row => row[0].startsWith('ok ') ? row[1].replace(/\\([\\#])/g, '$1')
       : row[1].replace(/ \([\d.]+ms\)$/, ''));
+}
+
+// Reporters print paths relative to the command's working directory. The
+// event need not carry that directory, so match complete path segments.
+function nodeFilePasses(rows, files) {
+  const normalize = value => {
+    const file = require('node:path').posix.normalize(value.replace(/\\+/g, '/')).replace(/^(?:\.\.\/)+/, '');
+    return process.platform === 'win32' ? file.toLowerCase() : file;
+  };
+  const targets = files.filter(file => /\.[cm]?[jt]s$/i.test(file)).map(normalize);
+  return rows.filter(name => {
+    const file = normalize(name);
+    if (!targets.length) return /^\S+\.[cm]?[jt]s$/i.test(file);
+    if (/^(?:[a-z]:)?\//i.test(file)) return targets.some(target => file.endsWith('/' + target));
+    return targets.some(target => file === target || target.endsWith('/' + file));
+  });
 }
 
 function assessTestRun(output, trace, requirement, files = []) {
@@ -173,12 +199,13 @@ function assessTestRun(output, trace, requirement, files = []) {
   const log = (event?.output || '').replace(/\x1b\[[\d;]*m/g, '');
   const suite = requirement?.node_suite ? files.filter(file => /^test\/[^/]+\.test\.js$/.test(file)) : null;
   if (!testCommand(command, requirement?.java_main, log, suite)) return reject('unrecognized test command, wrong target or non-executing mode');
-  const rows = event && suite ? nodePassNames(log) : [];
+  const rows = event && (suite || /--test\b/.test(command)) ? nodePassNames(log) : [];
   // NODE_OPTIONS can filter a file even when the recorded command selects every file.
-  if (rows.some(name => {
-    const file = name.replace(/\\+/g, '/').replace(/^(?:\.\/)+/, '');
-    return suite.some(target => file === target || file.endsWith('/' + target));
-  })) return reject('file-level pass cannot confirm a suite test');
+  const fileRows = nodeFilePasses(rows, suite || files);
+  if (fileRows.length) return reject('file-level pass cannot confirm a test');
+  if (event && !rows.length && /--test-(?:name-pattern|skip-pattern|only)\b/.test(command)) {
+    return reject('filtered test command did not confirm any passing test');
+  }
   const names = requirement?.expected_tests;
   if (names) {
     const matches = actual => Array.isArray(actual) && actual.length === names.length && names.every(name => actual.includes(name));
@@ -186,13 +213,6 @@ function assessTestRun(output, trace, requirement, files = []) {
     if (event && !matches(rows)) return reject('command did not confirm all named fixture tests');
   }
   if (!event) return { passed: true, evidence: 'self-reported', counts };
-  // Node can count the test file itself as a pass when a name filter matches nothing.
-  if (/--test-(?:name-pattern|only|skip-pattern)\b/.test(command)) {
-    const ok = nodePassNames(log);
-    if (ok.length && ok.every(name => /\.(?:[cm]?js|ts)$/.test(name))) {
-      return reject('filter returned file results only');
-    }
-  }
   const observed = summary(log);
   if (suite && (!observed || !rows.length)) return reject('missing Node test rows or summary');
   if (!observed && /^(?:\[(?:INFO|WARNING)\]\s*)?(?:Tests run: 0\b|[#ℹ]\s+(?:tests|pass)\s+0\b|0 tests? passed\b|No tests (?:found|to run)\b|Tests are skipped\b)/im.test(log)) {

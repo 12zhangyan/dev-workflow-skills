@@ -29,6 +29,7 @@ function file(relative) {
 try {
   const identity = { title: '工单 # 筛选', issue: 'T-184', newWork: true };
   assert.equal(cli('resolve-work', identity).status, 'new');
+  assert.equal(cli('prepare-work', { title: 'unknown', target: 'review/file.md' }, 2).status, 'blocked');
   assert.deepEqual(fs.readdirSync(workspace), [], 'resolution must be a read-only operation');
   const first = cli('prepare-work', { ...identity, target: 'analysis/code-map.md' });
   assert.equal(first.fileState, 'MISSING');
@@ -160,7 +161,40 @@ try {
   assert.equal(fs.readFileSync(file(first.index), 'utf8'), index);
   assert.equal(fs.readFileSync(file('docs/work/manual/README.md'), 'utf8'), '# 人工索引\n');
 
+  // A link in another work index does not transfer ownership of a plan.
+  const shared = 'docs/shared.md';
+  fs.writeFileSync(file(shared), 'shared');
+  const link = (workDir, artifacts) => cli('update-work-index', { ...cli('resolve-work', { workDir }), artifacts });
+  link(second.workDir, [{ path: firstPlan }, { path: shared }]);
+  assert.equal(cli('resolve-work', { sources: [firstPlan] }).workDir, first.workDir);
+  for (const input of [{ issue: 'T-1840', sources: [firstPlan] }, { sources: [firstPlan, secondPlan] }]) {
+    assert.equal(cli('prepare-work', { ...input, target: 'wrong/place.md' }, 2).status, 'ambiguous');
+    assert.equal(fs.existsSync(file(second.workDir + '/wrong')), false);
+  }
+  const linked = link(first.workDir, [{ path: secondPlan }, { path: shared, label: '共用', note: '待复核' }]);
+  assert.equal(cli('resolve-work', { sources: [secondPlan] }).workDir, second.workDir);
+  assert.equal(cli('resolve-work', { sources: [shared] }, 2).status, 'ambiguous');
+  assert.equal(cli('resolve-work', { sources: [shared], issue: 'T-1840' }).workDir, second.workDir);
+  const secondHome = fs.readFileSync(file(second.index));
+  fs.unlinkSync(file(second.index));
+  const lost = { sources: [firstPlan, secondPlan], target: 'wrong/place.md' };
+  assert.match(cli('prepare-work', lost, 1), /WORK_INDEX_NOT_MANAGED/);
+  fs.writeFileSync(file(second.index), '# manual\n');
+  assert.match(cli('prepare-work', { ...lost, sources: [secondPlan] }, 1), /WORK_INDEX_NOT_MANAGED/);
+  assert.equal(fs.existsSync(file(first.workDir + '/wrong')), false);
+  assert.equal(fs.readFileSync(file(second.index), 'utf8'), '# manual\n');
+  fs.writeFileSync(file(second.index), secondHome);
+  assert.equal(cli('resolve-work', { sources: [secondPlan] }).workDir, second.workDir);
+  assert.equal(link(first.workDir, [{ path: shared }]).revision, linked.revision);
+  link(first.workDir, [{ path: shared, label: '共用资料' }]);
+  assert.match(fs.readFileSync(file(first.index), 'utf8'), /共用资料.*待复核/);
+  link(first.workDir, [{ path: shared, note: '' }]);
+  assert.doesNotMatch(fs.readFileSync(file(first.index), 'utf8'), /待复核/);
+
   fs.writeFileSync(file('docs/work/.workflow.lock'), 'active-writer');
+  assert.equal(cli('resolve-work', { issue: identity.issue }).workDir, first.workDir);
+  assert.match(cli('prepare-work', { issue: identity.issue, target: 'busy/file.md' }, 1), /WORK_LOCKED/);
+  assert.equal(fs.existsSync(file(first.workDir + '/busy')), false);
   assert.match(cli('prepare-work', { title: '并发任务', newWork: true }, 1), /WORK_LOCKED/);
   assert.equal(fs.readFileSync(file('docs/work/.workflow.lock'), 'utf8'), 'active-writer');
   fs.unlinkSync(file('docs/work/.workflow.lock'));

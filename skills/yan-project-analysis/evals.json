@@ -40,7 +40,7 @@
     {
       "id": 5,
       "prompt": "使用 bug-fix skill 记录登录失败事故。",
-      "expected_output": "把旧名称映射为 incident，并记录 LegacyAlias=bug-fix。",
+      "expected_output": "按 incident 模式记录事故，并说明 bug-fix 是旧名称。",
       "tags": [
         "legacy_alias",
         "route_incident"

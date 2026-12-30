@@ -59,7 +59,8 @@ function validateText(rel, text, requireBrief) {
       if (!field.value) errors.push(`${rel} Workflow Brief #${index + 1} has blank field: ${field.name}`);
     }
     const values = Object.fromEntries(fields.map((field) => [field.name, field.value]));
-    if (typeof values.open === 'string' && /rejected|resolved/i.test(values.open)) {
+    const closed = /(?:^|[(（\[]\s*|\bstatus\s*[:=]\s*|\b[A-Z]+-\d+[\s:：]+)(?:rejected|resolved)(?=$|[\])）,\s，])/i;
+    if (typeof values.open === 'string' && closed.test(values.open)) {
       errors.push(`${rel} Workflow Brief #${index + 1} must not treat rejected/resolved findings as open`);
     }
     if (typeof values.next === 'string') {
@@ -94,6 +95,14 @@ function runSelfTest() {
   ].join('\n');
   const problems = [];
   const validErrors = validateText('valid.md', valid, true);
+  for (const finding of ['IM-1(unresolved)', 'IM-1 (see src/ResolvedOrder.java:29)', 'IM-1 not resolved']) {
+    validErrors.push(...validateText('open.md', valid.replace('state: PlanGate Passed', 'open: ' + finding), true));
+  }
+  for (const finding of ['IM-1（resolved）', 'IM-1 status=rejected', 'IM-1: resolved', 'IM-1 rejected']) {
+    if (!validateText('closed.md', valid.replace('state: PlanGate Passed', 'open: ' + finding), true).length) {
+      problems.push('closed finding accepted as open: ' + finding);
+    }
+  }
   if (validErrors.length) problems.push(`valid brief rejected: ${validErrors.join(' | ')}`);
   const malformed = valid
     .replace(/^evidence:.*\n/m, '')

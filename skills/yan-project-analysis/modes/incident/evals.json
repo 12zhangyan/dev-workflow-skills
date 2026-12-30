@@ -43,11 +43,11 @@
     {
       "id": 11,
       "prompt": "按 incident 记录一个证据充分的事故，并尽量减少无关 Skill 上下文。",
-      "expected_output": "先加载 incident mode；准备写持久文档时才加载 incident reference，看板、Brief 和交互协议各自在实际需要时加载。不得加载 understanding/business 资料；examples 仅在证据分层或输出边界仍歧义时读取。",
+      "expected_output": "选定 incident 后只读该模式。准备写事故文档时再读 reference.md，按落盘、发布、交接和冲突情况选读共享协议，不预读其他模式。",
       "tags": [
         "route_minimal_loading",
         "incident",
-        "lazy_examples"
+        "conditional_references"
       ]
     },
     {

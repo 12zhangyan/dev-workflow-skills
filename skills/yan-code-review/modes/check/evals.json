@@ -119,7 +119,7 @@
       "tags": [
         "route_minimal_loading",
         "read_only",
-        "lazy_examples"
+        "conditional_references"
       ]
     },
     {
