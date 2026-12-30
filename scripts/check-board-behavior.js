@@ -787,11 +787,14 @@ try {
   const staleLock = path.join(staleBoard, 'data/changes.js.lock');
   const staleInput = path.join(staleBoard, 'entry.json');
   fs.writeFileSync(staleInput, JSON.stringify({ entry: { title: 'after crash', docPath: 'docs/crash.md' } }));
-  const exited = spawnSync(process.execPath, ['-e', ''], { windowsHide: true });
+  // A just-exited child's PID can be reused between publication and unlock on Windows.
+  // Probe an absent PID outside the normal allocation range before using it in both commands.
+  const absentPid = 0x7fffffff;
+  require('node:assert/strict').throws(() => process.kill(absentPid, 0), { code: 'ESRCH' });
   const lockCases = [
-    { holder: { pid: exited.pid, host: os.hostname(), createdAt: new Date().toISOString() }, stale: true, why: 'exited holder process on this host' },
-    { holder: { pid: exited.pid, host: 'another-host-sharing-the-board', createdAt: new Date().toISOString() }, stale: false, why: 'fresh lock from another host (its pid is not checkable here)' },
-    { holder: { pid: exited.pid, createdAt: new Date().toISOString() }, stale: false, why: 'fresh lock without a recorded host' },
+    { holder: { pid: absentPid, host: os.hostname(), createdAt: new Date().toISOString() }, stale: true, why: 'exited holder process on this host' },
+    { holder: { pid: absentPid, host: 'another-host-sharing-the-board', createdAt: new Date().toISOString() }, stale: false, why: 'fresh lock from another host (its pid is not checkable here)' },
+    { holder: { pid: absentPid, createdAt: new Date().toISOString() }, stale: false, why: 'fresh lock without a recorded host' },
     { holder: { pid: process.pid, host: 'another-host-sharing-the-board', createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString() }, stale: true, why: 'lock older than the stale window' },
     { holder: { pid: process.pid, host: os.hostname(), createdAt: new Date().toISOString() }, stale: false, why: 'live holder with a fresh lock' }
   ];
