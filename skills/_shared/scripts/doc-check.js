@@ -7,7 +7,8 @@ const path = require('path');
 
 const USAGE = [
   'usage: node doc-check.js <command> [args]',
-  '  refs <markdown-file> [--root <dir>]   verify backticked/linked repo paths and path:line references exist',
+  '  refs <markdown-file> [--root <dir>]   verify linked/backticked paths and path:line references, including table cells',
+  '  links <index.md> <file> [file ...]   check for relative Markdown links to these existing files',
   '  mermaid <markdown-or-json-file>       lint Mermaid blocks: header, block balance, unquoted reserved labels, size budget',
   '  --self-test                           run built-in fixtures',
   'exit code: 0 = no errors (warnings may be printed), 2 = findings that must be fixed or labeled, 1 = usage/IO error',
@@ -70,23 +71,39 @@ function linkDestination(value) {
   return depth === 0 && closed(value.slice(end)) ? value.slice(0, end) : '';
 }
 
-function collectRefs(text) {
+const inlineCode = /(`+)[^`\n]*?\1/g;
+
+function collectRefs(text, linksOnly = false) {
   const refs = [];
   const unparsed = [];
-  const body = stripFences(text).replace(/\r\n/g, '\n');
+  let body = stripFences(text).replace(/\r\n/g, '\n');
+  if (linksOnly) {
+    body = body.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/^(?: {4}|\t).*$/gm, '').replace(inlineCode, 'code');
+  }
   let offset = 0;
   body.split('\n').forEach((line, index) => {
     const candidates = [];
-    for (const match of line.matchAll(/`([^`\n]+)`/g)) candidates.push({ raw: match[1].trim(), linked: false });
+    if (!linksOnly) {
+      for (const match of line.matchAll(/`([^`\n]+)`/g)) candidates.push({ raw: match[1].trim(), linked: false });
+    }
+    // The evidence tables can have an unformatted path:line as the entire cell.
+    if (!linksOnly && line.includes('|')) {
+      for (const cell of line.replace(inlineCode, 'code').split('|')) {
+        const raw = cell.trim();
+        if (PATH_RE.exec(raw.replace(/\\/g, '/'))?.[2]) candidates.push({ raw, linked: false });
+      }
+    }
     // The destination may start on the very next line. Ignore any following title.
-    for (const opening of line.matchAll(/\]\(\s*/g)) {
+    const opener = linksOnly ? /(?<![!\\])\[(?:\\.|[^\]\\])*\]\(\s*/g : /\]\(\s*/g;
+    for (const opening of line.matchAll(opener)) {
       const destination = body.slice(offset + opening.index + opening[0].length).replace(/^\n[ \t]*/, '');
       const target = linkDestination(destination);
       if (target) candidates.push({ raw: target.replace(/\\([()])/g, '$1'), linked: true });
     }
     offset += line.length + 1;
     for (const { raw: original, linked } of candidates) {
-      const [target, anchor = ''] = linked ? original.split(/#(.*)/) : [original];
+      const [destination, anchor = ''] = linked ? original.split(/#(.*)/) : [original];
+      const target = linked ? destination.split('?')[0] : destination;
       let fragment = anchor;
       try { fragment = decodeURIComponent(anchor); } catch { /* Keep malformed line claims visible. */ }
       // Markdown headings such as "L999" can generate a lowercase #l999 anchor.
@@ -109,6 +126,8 @@ function collectRefs(text) {
         }
         continue;
       }
+      // path:line is valid evidence in prose, but not a Markdown destination.
+      if (linksOnly) continue;
       // Windows-style separators name the same repository path.
       const match = raw.replace(/\\/g, '/').match(PATH_RE);
       if (!match) {
@@ -135,7 +154,7 @@ function checkRefs(docPath, root) {
     const key = (ref.linked ? 'link:' : 'code:') + ref.raw;
     if (seen.has(key)) continue;
     seen.add(key);
-    const candidates = ref.linked ? [path.resolve(docDir, ref.file)]
+    const candidates = ref.linked || /^\.{1,2}\//.test(ref.file) ? [path.resolve(docDir, ref.file)]
       : [path.resolve(root, ref.file), path.resolve(docDir, ref.file)];
     const found = candidates.find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
     if (!found) {
@@ -155,6 +174,18 @@ function checkRefs(docPath, root) {
     if (!ref.unchecked) ok += 1;
   }
   return { ok, problems, unparsed };
+}
+
+// Check the requested destinations only. Historical entries can be unrelated
+// to this publication, and merely mentioning the filename is not a link.
+function linkedFiles(index, text) {
+  const { refs } = collectRefs(text, true);
+  return new Set(refs.filter(ref => !ref.unchecked).map(ref => path.resolve(path.dirname(index), ref.file)));
+}
+
+function missingLinks(index, targets) {
+  const linked = linkedFiles(index, fs.readFileSync(index, 'utf8'));
+  return targets.filter(file => !linked.has(path.resolve(file)) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile());
 }
 
 const HEADERS = /^(flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?|erDiagram|classDiagram|gantt|journey|pie|mindmap|timeline|gitGraph|quadrantChart|C4Context|C4Container|C4Component|block-beta|sankey-beta|xychart-beta|requirementDiagram)\b/;
@@ -297,6 +328,32 @@ function selfTest() {
     assert(findRoot(path.dirname(work)) === path.dirname(work), 'a work parent is not a work item');
     const home = path.join(work, 'README.md');
     fs.writeFileSync(path.join(work, 'requirements.md'), '需求');
+    fs.writeFileSync(path.join(dir, 'requirements.md'), 'other\nproject\n');
+    const api = path.join(work, 'order #1.openapi.yaml');
+    const plan = path.join(work, 'plan.md');
+    fs.writeFileSync(api, '{}');
+    fs.writeFileSync(plan, '# plan');
+    fs.writeFileSync(home, '[old](plan.md.old) <!-- [draft](plan.md) -->\n`[example](plan.md)`\n' +
+      '~~~\n[plan](plan.md)\n~~~\n[API](order%20%231.openapi.yaml)\n' +
+      '    [code](plan.md)\n![image](plan.md) \\[escaped](plan.md) broken](plan.md)\n[wrong](plan.md:1-2)');
+    assert(missingLinks(home, [api, plan]).join() === plan, 'text, comments and examples are not published links');
+    fs.appendFileSync(home, '\n[plan](./plan.md "current")');
+    assert(!missingLinks(home, [api, plan]).length, 'published relative links were missed');
+    fs.unlinkSync(api);
+    assert(missingLinks(home, [api, plan]).join() === api, 'link to a missing file');
+    fs.writeFileSync(home, [
+      '| ID | 位置 | 说明 |', '|---|---|---|',
+      '| E-1 | src/App.java:1-2 | 入口 |', '| E-2 | src/App.java:999 | 越界 |',
+      '| E-3 | src/Gone.java:2 | 缺失 |', '| E-4 | 示例 src/Gone.java:3 | 正文 |',
+      '| E-6 | `command | src/Gone.java:8 | end` | 示例 |',
+      '`./requirements.md:2` [source](../../../src/App.java?plain=1#L999)',
+      '~~~', '| E-5 | src/Gone.java:4 | 示例 |', '~~~',
+    ].join('\n'));
+    const evidence = checkRefs(home, dir);
+    assert(evidence.ok === 1 && evidence.problems.length === 4 && !evidence.unparsed.length &&
+      ['LINE_OUT_OF_RANGE src/App.java:999', 'MISSING src/Gone.java:2', 'LINE_OUT_OF_RANGE ./requirements.md:2',
+        'LINE_OUT_OF_RANGE ../../../src/App.java?plain=1#L999'].every(prefix => evidence.problems.some(p => p.startsWith(prefix))),
+      'table cells, document-relative paths and query links: ' + JSON.stringify(evidence));
     fs.writeFileSync(path.join(dir, 'missing.md'), 'wrong directory');
     fs.writeFileSync(home, '`src/App.java:2` [材料](requirements.md) [缺失](missing.md) `mention.md`');
     const links = checkRefs(home, findRoot(work));
@@ -373,10 +430,17 @@ function selfTest() {
   process.stdout.write('ok doc-check self-test\n');
 }
 
-const [command, ...args] = process.argv.slice(2);
-try {
+module.exports = { linkedFiles, missingLinks };
+
+function main([command, ...args]) {
   if (command === '--self-test') {
     selfTest();
+  } else if (command === 'links') {
+    if (args.length < 2) throw new Error('usage: links <index.md> <file> [file ...]');
+    const missing = missingLinks(args[0], args.slice(1));
+    for (const file of missing) process.stdout.write('MISSING_LINK_OR_FILE ' + file + '\n');
+    process.stdout.write('links checked=' + (args.length - 1) + ' missing=' + missing.length + '\n');
+    if (missing.length) process.exitCode = 2;
   } else if (command === 'refs') {
     const rootIndex = args.indexOf('--root');
     const root = rootIndex >= 0 ? args[rootIndex + 1] : undefined;
@@ -402,6 +466,10 @@ try {
   } else {
     throw new Error(`unknown command: ${command || '(none)'}\n${USAGE}`);
   }
+}
+
+try {
+  if (require.main === module) main(process.argv.slice(2));
 } catch (error) {
   process.stderr.write(`ERROR: ${error.message}\n`);
   process.exit(1);

@@ -97,18 +97,22 @@ function resolveWork(root, input) {
   // Older indexes may use an alias of an external file. Resolve each distinct
   // path once, leaving in-folder artifacts to the directory match below.
   const external = new Map();
-  const groups = sources.map(source => records.filter(record => {
-    const prefix = record.dir + '/';
-    if (source.startsWith(prefix)) return true;
-    return record.data.artifacts.some(({ path: stored }) => {
-      if (stored.startsWith(prefix)) return false;
+  const workPrefix = relative(root, local(root, BASE)) + '/';
+  const groups = sources.map(source => {
+    const owner = records.find(record => source.startsWith(record.dir + '/'));
+    if (owner) return [owner.dir];
+    if (source.startsWith(workPrefix) && source.slice(workPrefix.length).includes('/')) {
+      throw new Error('WORK_INDEX_NOT_MANAGED: ' + source.split('/').slice(0, 3).join('/'));
+    }
+    return records.filter(record => record.data.artifacts.some(({ path: stored }) => {
+      if (stored.startsWith(record.dir + '/')) return false;
       if (!external.has(stored)) {
         const file = local(root, stored, { historicalSource: true });
         external.set(stored, file && relative(root, file));
       }
       return external.get(stored) === source;
-    });
-  }).map(record => record.dir));
+    })).map(record => record.dir);
+  });
   if (requested) groups.push([requested]);
   if (issue) groups.push(records.filter(record => record.data.issue && keyOf(record.data.issue) === keyOf(issue))
     .map(record => record.dir));
@@ -168,29 +172,23 @@ function withLock(root, action) {
   }
 }
 
-function prepareFolder(root, input, today) {
-  const initial = resolveWork(root, input);
-  if (initial.status !== 'new') return initial;
-  return withLock(root, () => {
-    const current = resolveWork(root, input);
-    if (current.status !== 'new') return current;
-    const slug = namePart(input.issue || today) + '-' + namePart(input.title);
-    const used = new Set(fs.readdirSync(local(root, BASE)).map(keyOf));
-    let name = slug;
-    for (let suffix = 2; used.has(keyOf(name)); suffix++) name = slug + '-' + suffix;
-    const dir = BASE + '/' + name;
-    const directory = local(root, dir);
-    fs.mkdirSync(directory);
-    const data = { version: 1, title: plain(input.title), issue: plain(input.issue || ''), aliases: [],
-      status: '', next: '', artifacts: [] };
-    try {
-      fs.writeFileSync(path.join(directory, 'README.md'), render(data) + '\n', { flag: 'wx' });
-    } catch (error) {
-      try { fs.rmdirSync(directory); } catch { /* Keep any file that was written. */ }
-      throw error;
-    }
-    return { ...resolveWork(root, { workDir: dir }), reason: 'created' };
-  });
+function createFolder(root, input, today) {
+  const slug = namePart(input.issue || today) + '-' + namePart(input.title);
+  const used = new Set(fs.readdirSync(local(root, BASE)).map(keyOf));
+  let name = slug;
+  for (let suffix = 2; used.has(keyOf(name)); suffix++) name = slug + '-' + suffix;
+  const dir = BASE + '/' + name;
+  const directory = local(root, dir);
+  fs.mkdirSync(directory);
+  const data = { version: 1, title: plain(input.title), issue: plain(input.issue || ''), aliases: [],
+    status: '', next: '', artifacts: [] };
+  try {
+    fs.writeFileSync(path.join(directory, 'README.md'), render(data) + '\n', { flag: 'wx' });
+  } catch (error) {
+    try { fs.rmdirSync(directory); } catch { /* Keep any file that was written. */ }
+    throw error;
+  }
+  return { ...resolveWork(root, { workDir: dir }), reason: 'created' };
 }
 
 function prepareWork(root, input, today) {
@@ -200,7 +198,16 @@ function prepareWork(root, input, today) {
     pathParts(target);
     if (keyOf(target) === 'readme.md') throw new Error('WORK_INDEX_IS_MANAGED');
   }
-  const found = prepareFolder(root, input, today);
+  const initial = resolveWork(root, input);
+  if (!['found', 'new'].includes(initial.status)) return initial;
+  return withLock(root, () => {
+    const current = resolveWork(root, input);
+    const found = current.status === 'new' ? createFolder(root, input, today) : current;
+    return prepareTarget(root, found, target);
+  });
+}
+
+function prepareTarget(root, found, target) {
   if (!target || found.status !== 'found') return found;
   const targetPath = found.workDir + '/' + target;
   const file = local(root, targetPath);
@@ -251,8 +258,9 @@ function updateIndex(root, input) {
       if (!stat(target)?.isFile() || target === record.file) throw new Error('WORK_ARTIFACT_INVALID: ' + item.path);
       fs.accessSync(target, fs.constants.R_OK);
       const artifactPath = relative(root, target);
-      artifacts.set(artifactPath, { path: artifactPath, label: plain(item.label || path.basename(target)),
-        link: relative(path.dirname(record.file), target), note: plain(item.note || '') });
+      const previous = artifacts.get(artifactPath);
+      artifacts.set(artifactPath, { path: artifactPath, label: plain(item.label || previous?.label || path.basename(target)),
+        link: relative(path.dirname(record.file), target), note: plain(item.note ?? previous?.note ?? '') });
     }
     data.artifacts = [...artifacts.values()].sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
     const missing = data.artifacts.filter(item => !stat(local(root, item.path))?.isFile()).map(item => item.path);
@@ -284,4 +292,17 @@ function run(command, args, today) {
   return updateIndex(root, input);
 }
 
-module.exports = { run };
+// A visible link and its stored path must agree for a successor to find the artifact.
+function indexedArtifacts(root, dir) {
+  root = fs.realpathSync.native(root);
+  const record = readIndex(root, dir);
+  if (!record) throw new Error('WORK_INDEX_NOT_MANAGED');
+  const body = record.content.slice(record.start, record.end);
+  const linked = require('./doc-check').linkedFiles(record.file, body);
+  return record.data.artifacts.filter(item => {
+    const target = path.join(root, item.path);
+    return item.link === relative(path.dirname(record.file), target) && linked.has(target);
+  }).map(item => item.path);
+}
+
+module.exports = { run, indexedArtifacts };

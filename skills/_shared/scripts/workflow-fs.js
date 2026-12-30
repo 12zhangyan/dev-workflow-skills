@@ -19,9 +19,23 @@ function todayLocal() {
 
 function findVcs(start) {
   let current = path.resolve(start || process.cwd());
+  // A planned directory may be missing below a junction into a different checkout.
+  // A dangling junction itself exists, so realpath must fail instead of escaping to its parent.
+  while (!fs.lstatSync(current, { throwIfNoEntry: false })) {
+    const parent = path.dirname(current);
+    if (current === parent) throw new Error('cannot resolve VCS owner: ' + current);
+    current = parent;
+  }
+  current = fs.realpathSync.native(current);
+  if (!fs.statSync(current).isDirectory()) throw new Error('expected a directory: ' + current);
   while (true) {
-    if (fs.existsSync(path.join(current, '.git'))) return { type: 'git', root: current };
-    if (fs.existsSync(path.join(current, '.svn'))) return { type: 'svn', root: current };
+    for (const type of ['git', 'svn']) {
+      const marker = path.join(current, '.' + type);
+      const info = fs.lstatSync(marker, { throwIfNoEntry: false });
+      if (!info) continue;
+      if (info.isSymbolicLink()) fs.statSync(marker);
+      return { type, root: current };
+    }
     const parent = path.dirname(current);
     if (parent === current) return { type: 'none', root: path.resolve(start || process.cwd()) };
     current = parent;
@@ -161,8 +175,10 @@ if (command === 'help' || command === '--help' || command === '-h') {
   process.stdout.write(args[0].replace(/\\/g, '/') + '\n');
 } else if (command === 'detect-vcs') {
   if (args.length > 1) fail('usage: detect-vcs [start-directory]');
-  const result = findVcs(args[0]);
-  process.stdout.write(JSON.stringify({ ...result, root: result.root.replace(/\\/g, '/') }) + '\n');
+  try {
+    const result = findVcs(args[0]);
+    process.stdout.write(JSON.stringify({ ...result, root: result.root.replace(/\\/g, '/') }) + '\n');
+  } catch (error) { fail(error.message); }
 } else if (command === 'resolve-skill-file') {
   if (args.length !== 2 || !args[0] || !args[1]) fail('usage: resolve-skill-file <skill-name> <relative-path>');
   const [name, file] = args;

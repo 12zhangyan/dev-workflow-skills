@@ -38,11 +38,15 @@ Use only trusted, self-contained fixtures. Both live cases require `javac` and `
 
 ## Work folders
 
+[需求归属、接口发布和测试证据的对照验证](research/2026-12-29-workflow-verification.md) 记录了失败样例、复测命令和独立盲评结果。
+
 [归档协议](../skills/_shared/work-folder.md) 定义三种跨平台目录操作。用 `node scripts/check-work-folders.js` 验证跨天续写、同名工单、历史链接和写入冲突。首页受管区更新失败时，保留正文，读取当前首页版本后补登实际产物。锁残留按归档协议核验。保留历史文件地址，批量整理单独执行。
 
 受管区显示当前标题和工单号。旧首页标记外的标题和人工备注原样保留。解析已有文件时按文件系统返回的路径拼写确认归属。无 Git 或 SVN 的源码副本中，`doc-check.js refs` 从最近的 `docs/work/<key>/` 推断项目根，显式 `--root` 仍优先。Markdown 相对链接从正文所在目录解析，代码引用可按项目根定位。
 
-单需求评测可设置 `assertions.single_work_folder`。运行器检查本轮变更是否集中在一个需求目录，并在 `assessment.assertions.work_folders` 列出实际目录。看板和项目级索引不计入。包含多个独立需求的评测保留各自的产物断言。
+产物断言只统计本轮变更的普通文件。匹配到空文件或纯空白文件时，该项失败。运行器用自身的校验器逐份检查匹配的 `.openapi.yaml`，不从被测项目加载解析器。缺少必要解析器时记录未能校验，不能算通过。接口发布用例还核对 `docs/apifox/INDEX.md` 是否用 Markdown 行内链接指向本轮方案和每份规范。可在项目根运行 `node <doc-check.js> links docs/apifox/INDEX.md <方案路径> <规范路径> ...` 复查。
+
+单需求评测可设置 `assertions.single_work_folder`。运行器在 `assessment.assertions.work_folders` 列出本轮涉及的需求目录，检查是否只有一个、首页是否受管，以及目录内命中产物断言的正文是否已登记并有对应链接。看板和项目级索引不计入目录数。多个独立需求保留各自的产物断言。通过这些检查仍需人工核对内容是否符合需求。
 
 ## HTML board internals
 

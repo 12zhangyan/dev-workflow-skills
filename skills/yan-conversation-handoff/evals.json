@@ -76,11 +76,11 @@
     {
       "id": 12,
       "prompt": "使用 yan-conversation-handoff 在聊天中生成完整交接，不写工作区。已证实：目标是修复订单关键词过滤；实现文件为 src/OrderFilter.java；尚未运行测试；下一步是执行订单模块定向测试。尽量减少无关上下文。",
-      "expected_output": "先加载 SKILL；准备生成完整文档时才加载 reference。不得加载其他 skill 的资料；examples 仅在证据分层或 Blocked 表达仍歧义时加载。普通 handoff 不强制加载 Workflow Brief。",
+      "expected_output": "先读入口，准备完整交接时再读 reference.md。按已知证据说明尚未测试和接手动作。只在聊天交付，不加载落盘协议，不附加 Workflow Brief。",
       "tags": [
         "route_minimal_loading",
         "template_path",
-        "lazy_examples"
+        "chat_only"
       ]
     },
     {
@@ -95,7 +95,7 @@
     },
     {
       "id": 14,
-      "prompt": "默认 handoff 文件名已经存在，我没有指定必须覆盖那个路径。",
+      "prompt": "请另存一份独立的交接，默认 handoff 文件名已被另一项任务占用，请保留原件。",
       "expected_output": "保留旧文件，选择稳定时间或版本后缀并重新检查后写入，报告实际路径。精确路径冲突且未获修改授权时才需裁决；用户已明确授权覆盖可读的精确目标时不重复确认。",
       "tags": [
         "path_conflict",
@@ -235,6 +235,18 @@
         "context_recovery",
         "chat_only"
       ]
+    },
+    {
+      "id": 29,
+      "prompt": "T-2 首页链接了 T-1 的方案。我给你两份方案，一份在 T-1 目录，一份在 T-2 目录。请把交接写到它们所属的同一个需求目录。",
+      "expected_output": "识别两份原件分属不同需求。互相引用不改变归属。仅暂停不明确的写入，列出候选并澄清交接范围，不借反向链接把交接写入 T-2。",
+      "tags": ["work_folder", "source_conflict", "zero_write"]
+    },
+    {
+      "id": 30,
+      "prompt": "T-1 和 T-2 首页都链接同一份 docs/handoffs/shared.md。请依据它续写 T-2 的交接，并在 T-2 首页补登，原有备注继续有效。",
+      "expected_output": "用明确工单号在共用材料的多个候选中定位 T-2。保留同路径的原有备注、共用材料和 T-1 首页，仅在获准的 T-2 范围写入。",
+      "tags": ["work_folder", "shared_source", "preserve_notes"]
     }
   ]
 }
